@@ -77,7 +77,7 @@ type refPoisonDriver struct {
 
 func (d refPoisonDriver) GeneratePoisonRecord(t *testing.T, op opencdc.Operation) opencdc.Record {
 	r := d.GenerateRecord(t, op)
-	r.Metadata = opencdc.Metadata{refPoisonKey: "true"}
+	r.Metadata = opencdc.Metadata{refPoisonKey: "poison"}
 	return r
 }
 
@@ -395,7 +395,8 @@ var pinnedRevisions = []struct {
 	released   bool
 }{
 	{"2.0.0", "fd548736d83163b3800c31d6c3e997a0e18431a2856381d327c10df47cec3982", "20e6ec70d203b633a5036db29e515ad215e7ee6b7394e4ba42b6d1befe4df234", true}, // released in v0.16.0
-	{"2.0.1", "b97570e0f64f72b39a0126a1fbf52ec7e43ce9c35ed48c384c988c883fea61ef", "unreleased", false},
+	{"2.0.1", "26aa65d68557c61123f765aab195dd567efe629b4f4c26a897cd6aee42c5604d", "a18d9110a9980f5c556585c19dbbc5c8722816808e2db2be76b8536ed1bc65c4", true}, // shipped in v0.16.2 to v0.18.1; the source hash is the one at v0.18.1, see the PR for the open question
+	{"2.1.0", "b97570e0f64f72b39a0126a1fbf52ec7e43ce9c35ed48c384c988c883fea61ef", "unreleased", false},
 }
 
 func TestAcceptanceV2_CaseSetIsPinned(t *testing.T) {

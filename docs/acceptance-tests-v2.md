@@ -3,8 +3,9 @@
 Acceptance suite v2 is the bar a connector has to pass to be listed as
 "Conduit Certified" in the connector registry. It ships with the SDK: a
 connector tests against the suite revision contained in the SDK version it
-pins. SDK v0.16.0 contains revision 2.0.0; the next SDK release contains
-revision **2.0.1** (see [Revision history](#revision-history)).
+pins. SDK v0.16.0 contains revision 2.0.0, v0.16.2 to v0.18.1 contain 2.0.1,
+and the next SDK release contains revision **2.1.0** (see
+[Revision history](#revision-history)).
 
 The design, with the reasoning behind every case, is
 [`20261013-acceptance-suite-v2.md`](https://github.com/ConduitIO/conduit/blob/main/docs/design-documents/20261013-acceptance-suite-v2.md)
@@ -181,18 +182,20 @@ cover the configuration users get.
 
 ## Revision history
 
-- **2.0.1** (unreleased):
+- **2.1.0** (unreleased):
+  - adds DST-12 `write_count_contract`. It runs only for a driver that
+    implements `AcceptancePoisonRecordGenerator` and is otherwise skipped, with
+    the reason that the write-count contract is unverified. Once a connector
+    adds the generator, a `Write` that reports a record as written when it is
+    not fails. A connector that passed 2.0.1 passes 2.1.0 unchanged until it
+    adds the generator.
+- **2.0.1** (SDK v0.16.2):
   - the suite logs its revision and source hash at the start of a run;
   - records with a schema attached by source schema extraction are decoded
     before comparison, and v1 compares structured values by value (an `int` and
     an `int64` with the same value are equal);
   - generated structured data uses Avro-valid field names
-    ([#395](https://github.com/ConduitIO/conduit-connector-sdk/issues/395));
-  - adds DST-12 `write_count_contract`. It runs only for a driver that
-    implements `AcceptancePoisonRecordGenerator` and is otherwise skipped, with
-    the reason that the write-count contract is unverified. Once a connector
-    adds the generator, a `Write` that reports a record as written when it is
-    not fails.
+    ([#395](https://github.com/ConduitIO/conduit-connector-sdk/issues/395)).
   A connector that passed 2.0.0 passes 2.0.1 unchanged. The narrower field
   names mean the generated data no longer contains field names with spaces or
   punctuation; a destination that needs to handle such names should test them

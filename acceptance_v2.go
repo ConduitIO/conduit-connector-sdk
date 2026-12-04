@@ -41,7 +41,7 @@ import (
 // number is bumped for fixes that do not change what a connector has to do.
 // The value is written into the report (see [AcceptanceReportEnv]) so that
 // whoever consumes the report knows which bar was passed.
-const AcceptanceSuiteV2Revision = "2.0.1"
+const AcceptanceSuiteV2Revision = "2.1.0"
 
 // AcceptanceReportEnv is the name of the environment variable that makes
 // [AcceptanceTestV2] write a machine-readable [AcceptanceReport] (JSON) to the
