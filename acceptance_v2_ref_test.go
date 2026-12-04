@@ -41,6 +41,9 @@ const (
 	refClaimsEnv = "ACCEPTANCE_V2_REF_CLAIMS"
 )
 
+// refPoisonKey marks a record the reference destination always rejects.
+const refPoisonKey = "acceptance.poison"
+
 func refMutant() string { return os.Getenv(refMutantEnv) }
 
 func refClaim(name string) bool {
@@ -360,6 +363,13 @@ func (d *refDestination) Write(_ context.Context, recs []opencdc.Record) (int, e
 	for i, r := range recs {
 		r, keep, err := d.apply(i, r)
 		if err != nil {
+			// Write contract: n counts the records written, so records[:i]
+			// must be stored before reporting i. The mutant reports i and
+			// stores nothing, the way a connector that prepares a whole batch
+			// before writing any of it does.
+			if refMutant() != "dest_acks_unwritten_on_reject" {
+				d.store.append(out...)
+			}
 			return i, err
 		}
 		if keep {
@@ -412,6 +422,9 @@ func (d *refDestination) apply(i int, r opencdc.Record) (_ opencdc.Record, keep 
 		r.Payload.After = withoutField(r.Payload.After, v2AddedField)
 	case "dest_truncates_large":
 		r.Payload.After = truncateField(r.Payload.After, "acceptance_padding", 512<<10)
+	}
+	if _, poison := r.Metadata[refPoisonKey]; poison {
+		return r, false, errors.New("poison record rejected")
 	}
 	if refClaim("reject") && hasField(r.Payload.After, v2AddedField) {
 		return r, false, errors.New("unknown field " + v2AddedField + ", refusing to drop it")

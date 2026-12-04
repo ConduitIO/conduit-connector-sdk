@@ -3,8 +3,9 @@
 Acceptance suite v2 is the bar a connector has to pass to be listed as
 "Conduit Certified" in the connector registry. It ships with the SDK: a
 connector tests against the suite revision contained in the SDK version it
-pins. SDK v0.16.0 contains revision 2.0.0; the next SDK release contains
-revision **2.0.1** (see [Revision history](#revision-history)).
+pins. SDK v0.16.0 contains revision 2.0.0, v0.16.2 to v0.18.1 contain 2.0.1,
+and the next SDK release contains revision **2.1.0** (see
+[Revision history](#revision-history)).
 
 The design, with the reasoning behind every case, is
 [`20261013-acceptance-suite-v2.md`](https://github.com/ConduitIO/conduit/blob/main/docs/design-documents/20261013-acceptance-suite-v2.md)
@@ -87,6 +88,7 @@ IDs are stable and are never renumbered or reused.
 | DST-09 | `graceful_stop_drains_in_flight` | destination | `Stop` with 50 batches queued returns only after all are acked and stored | 7 |
 | DST-10 | `context_cancellation` | destination | cancelling mid-stream ends `Run` within 15s; acked data is stored | 1, 7 |
 | DST-11 | `throughput_smoke` | destination | records/s for 3s, recorded only; all acks must succeed | none |
+| DST-12 | `write_count_contract` | destination with read-back, driver implements `AcceptancePoisonRecordGenerator` | a poison record at the first, a middle and the last position of a batch is nacked; every record acked is stored (no ack past the last record written) | 1 |
 | SRC-01 | `pipelined_and_lagging_acks` | source | acks lag reads by 50 records from another goroutine; no deadlock or loss | 2, 3 |
 | SRC-02 | `mixed_batch_sizes` | source | 1, 100 and 10000 records, snapshot then CDC, each delivered once | 3 |
 | SRC-03 | `crash_resume_no_gap` | source | seven kills across snapshot, the snapshot/CDC boundary and CDC; nothing acked is lost and redelivery stays within the declared bound | 2, 3 |
@@ -180,7 +182,14 @@ cover the configuration users get.
 
 ## Revision history
 
-- **2.0.1** (unreleased):
+- **2.1.0** (unreleased):
+  - adds DST-12 `write_count_contract`. It runs only for a driver that
+    implements `AcceptancePoisonRecordGenerator` and is otherwise skipped, with
+    the reason that the write-count contract is unverified. Once a connector
+    adds the generator, a `Write` that reports a record as written when it is
+    not fails. A connector that passed 2.0.1 passes 2.1.0 unchanged until it
+    adds the generator.
+- **2.0.1** (SDK v0.16.2):
   - the suite logs its revision and source hash at the start of a run;
   - records with a schema attached by source schema extraction are decoded
     before comparison, and v1 compares structured values by value (an `int` and

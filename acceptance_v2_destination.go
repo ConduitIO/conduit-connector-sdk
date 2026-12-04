@@ -680,3 +680,44 @@ func (a *acceptanceV2) testDstThroughput(t *testing.T) {
 	a.metric(t, "destination_throughput", float64(len(sent))/elapsed.Seconds(), "records/s",
 		fmt.Sprintf("%d records in %.1fs, batch size %d, %d batches in flight, in-process plugin adapter", len(sent), elapsed.Seconds(), batchSize, window))
 }
+
+// DST-12: the count a connector reports from Write is a contract. The SDK acks
+// batch[:n] and nacks the rest, so a connector that reports a record as written
+// when it is not (typically by returning the index of the record that failed to
+// prepare while nothing before it was sent) makes the SDK ack records that were
+// never written (invariant 1). The case fails the first, a middle and the last
+// record of a batch with a poison record, then checks that the poison record is
+// not acked and that every record that was acked is stored. How many records
+// before the poison are acked is up to the connector: acking none is correct.
+func (a *acceptanceV2) testDstWriteCountContract(t *testing.T) {
+	gen, ok := a.driver.(AcceptancePoisonRecordGenerator)
+	if !ok {
+		t.Fatalf("DST-12 ran for a driver without AcceptancePoisonRecordGenerator")
+	}
+	const batch = 10
+	for _, at := range []int{0, batch / 2, batch - 1} {
+		recs := a.generateRecords(t, opencdc.OperationCreate, batch)
+		recs[at] = gen.GeneratePoisonRecord(t, opencdc.OperationCreate)
+
+		d := a.openDest(t, v2DestOptions{})
+		if err := d.send(recs); err != nil {
+			t.Fatalf("poison at %d: send failed: %v", at, err)
+		}
+		// Every record is answered, with an ack or a nack.
+		if err := d.waitAcks(recs, a.ackTimeout(len(recs))); err != nil {
+			t.Fatalf("poison at %d: %v", at, err)
+		}
+
+		d.mu.Lock()
+		poisonErr, poisonAnswered := d.acks[string(recs[at].Position)]
+		d.mu.Unlock()
+		if poisonAnswered && poisonErr == "" {
+			t.Fatalf("poison at %d: the record the driver declares unwritable was acked successfully; either the connector acked a record it did not write or the driver's poison record is not rejected", at)
+		}
+
+		acked, _ := d.ackedRecords()
+		t.Logf("poison at %d: %d of %d records acked", at, len(acked), len(recs))
+		a.requireStored(t, acked, fmt.Sprintf("poison record at position %d of %d", at, batch))
+		a.mustStopGraceful(t, d)
+	}
+}
