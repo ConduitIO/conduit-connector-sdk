@@ -344,6 +344,18 @@ type AcceptanceLargeRecordGenerator interface {
 	GenerateLargeRecord(t *testing.T, op opencdc.Operation, size int) opencdc.Record
 }
 
+// AcceptancePoisonRecordGenerator is optionally implemented by an
+// [AcceptanceTestDriver] to produce a record that the destination refuses to
+// write (a record it fails on before or while writing, such as one with an
+// invalid key, a missing required field or an unresolvable target). DST-12 uses
+// it to fail the Nth record of a batch and checks the count the connector
+// reports for the records before it. Without it DST-12 is skipped and the
+// report says the write-count contract is unverified. The record must be one a
+// healthy destination rejects every time, not one that depends on load or timing.
+type AcceptancePoisonRecordGenerator interface {
+	GeneratePoisonRecord(t *testing.T, op opencdc.Operation) opencdc.Record
+}
+
 // AcceptanceTestV2 runs version 2 of the acceptance suite. The v1 specification
 // and configuration tests run unchanged as the subtest "Core"; the v1 data path
 // tests are replaced by the v2 cases, which cover the same ground through the
@@ -1085,6 +1097,7 @@ const (
 	caseDst09 = "DST-09"
 	caseDst10 = "DST-10"
 	caseDst11 = "DST-11"
+	caseDst12 = "DST-12"
 	caseSrc01 = "SRC-01"
 	caseSrc02 = "SRC-02"
 	caseSrc03 = "SRC-03"
@@ -1167,6 +1180,14 @@ func v2Cases() []v2Case {
 		{id: caseDst09, name: "graceful_stop_drains_in_flight", logic: 2, needs: dst, fn: (*acceptanceV2).testDstGracefulStop},
 		{id: caseDst10, name: "context_cancellation", logic: 2, needs: dst, fn: (*acceptanceV2).testDstContextCancel},
 		{id: caseDst11, name: "throughput_smoke", logic: 1, needs: dst, fn: (*acceptanceV2).testDstThroughput},
+		{
+			id: caseDst12, name: "write_count_contract", logic: 2,
+			needs: all(dstRead, func(a *acceptanceV2) v2Applicability {
+				_, ok := a.driver.(AcceptancePoisonRecordGenerator)
+				return unclaimed(ok, "driver implements AcceptancePoisonRecordGenerator (the write-count contract is unverified)")
+			}),
+			fn: (*acceptanceV2).testDstWriteCountContract,
+		},
 		// Source
 		{id: caseSrc01, name: "pipelined_and_lagging_acks", logic: 2, needs: seeded, fn: (*acceptanceV2).testSrcLaggingAcks},
 		{id: caseSrc02, name: "mixed_batch_sizes", logic: 2, needs: seeded, fn: (*acceptanceV2).testSrcBatchSizes},

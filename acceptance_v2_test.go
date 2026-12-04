@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/conduitio/conduit-commons/config"
+	"github.com/conduitio/conduit-commons/opencdc"
 	"github.com/matryer/is"
 )
 
@@ -54,7 +55,7 @@ func refDriver(t *testing.T, caps AcceptanceCapabilities) AcceptanceTestDriver {
 	if refClaim("rawdata") {
 		genType = GenerateRawData
 	}
-	return ConfigurableAcceptanceTestDriver{
+	return refPoisonDriver{ConfigurableAcceptanceTestDriver{
 		Config: ConfigurableAcceptanceTestDriverConfig{
 			Connector:         refConnector(),
 			SourceConfig:      cfg,
@@ -66,7 +67,18 @@ func refDriver(t *testing.T, caps AcceptanceCapabilities) AcceptanceTestDriver {
 			ReadAllFromSource: !refClaim("noreadall"),
 			Capabilities:      caps,
 		},
-	}
+	}}
+}
+
+// refPoisonDriver adds the record DST-12 needs to the reference driver.
+type refPoisonDriver struct {
+	ConfigurableAcceptanceTestDriver
+}
+
+func (d refPoisonDriver) GeneratePoisonRecord(t *testing.T, op opencdc.Operation) opencdc.Record {
+	r := d.GenerateRecord(t, op)
+	r.Metadata = opencdc.Metadata{refPoisonKey: "true"}
+	return r
 }
 
 // refCapabilities derives the claims from the claims environment variable.
@@ -125,7 +137,7 @@ func TestAcceptanceV2_Reference(t *testing.T) {
 	case "unclaimed":
 		AcceptanceTestV2(t, refDriver(t, AcceptanceCapabilities{ThroughputDuration: 200 * time.Millisecond, MaxBatchSize: 200}))
 	case "driver_skip_dst01":
-		d := refDriver(t, AcceptanceCapabilities{ThroughputDuration: 100 * time.Millisecond, MaxBatchSize: 100}).(ConfigurableAcceptanceTestDriver)
+		d := refDriver(t, AcceptanceCapabilities{ThroughputDuration: 100 * time.Millisecond, MaxBatchSize: 100}).(refPoisonDriver)
 		d.Config.Skip = []string{`DST-01`}
 		AcceptanceTestV2(t, d)
 	default:
@@ -383,7 +395,7 @@ var pinnedRevisions = []struct {
 	released   bool
 }{
 	{"2.0.0", "fd548736d83163b3800c31d6c3e997a0e18431a2856381d327c10df47cec3982", "20e6ec70d203b633a5036db29e515ad215e7ee6b7394e4ba42b6d1befe4df234", true}, // released in v0.16.0
-	{"2.0.1", "26aa65d68557c61123f765aab195dd567efe629b4f4c26a897cd6aee42c5604d", "unreleased", false},
+	{"2.0.1", "b97570e0f64f72b39a0126a1fbf52ec7e43ce9c35ed48c384c988c883fea61ef", "unreleased", false},
 }
 
 func TestAcceptanceV2_CaseSetIsPinned(t *testing.T) {
@@ -508,6 +520,7 @@ func TestAcceptanceV2_Mutants(t *testing.T) {
 		{"dest_acks_before_durable", "", "DST-09"},
 		{"dest_ignores_ctx", "", "DST-10"},
 		{"dest_nacks_under_load", "", "DST-11"},
+		{"dest_acks_unwritten_on_reject", "", "DST-12"},
 		{"dest_flush_in_teardown_large", "", "DST-04"},
 		{"dest_reorders_large_batch", "ordering", "DST-06"},
 		{"dest_reorders_after_restart", "ordering", "DST-06"},

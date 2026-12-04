@@ -87,6 +87,7 @@ IDs are stable and are never renumbered or reused.
 | DST-09 | `graceful_stop_drains_in_flight` | destination | `Stop` with 50 batches queued returns only after all are acked and stored | 7 |
 | DST-10 | `context_cancellation` | destination | cancelling mid-stream ends `Run` within 15s; acked data is stored | 1, 7 |
 | DST-11 | `throughput_smoke` | destination | records/s for 3s, recorded only; all acks must succeed | none |
+| DST-12 | `write_count_contract` | destination with read-back, driver implements `AcceptancePoisonRecordGenerator` | a poison record at the first, a middle and the last position of a batch is nacked; every record acked is stored (no ack past the last record written) | 1 |
 | SRC-01 | `pipelined_and_lagging_acks` | source | acks lag reads by 50 records from another goroutine; no deadlock or loss | 2, 3 |
 | SRC-02 | `mixed_batch_sizes` | source | 1, 100 and 10000 records, snapshot then CDC, each delivered once | 3 |
 | SRC-03 | `crash_resume_no_gap` | source | seven kills across snapshot, the snapshot/CDC boundary and CDC; nothing acked is lost and redelivery stays within the declared bound | 2, 3 |
@@ -186,7 +187,12 @@ cover the configuration users get.
     before comparison, and v1 compares structured values by value (an `int` and
     an `int64` with the same value are equal);
   - generated structured data uses Avro-valid field names
-    ([#395](https://github.com/ConduitIO/conduit-connector-sdk/issues/395)).
+    ([#395](https://github.com/ConduitIO/conduit-connector-sdk/issues/395));
+  - adds DST-12 `write_count_contract`. It runs only for a driver that
+    implements `AcceptancePoisonRecordGenerator` and is otherwise skipped, with
+    the reason that the write-count contract is unverified. Once a connector
+    adds the generator, a `Write` that reports a record as written when it is
+    not fails.
   A connector that passed 2.0.0 passes 2.0.1 unchanged. The narrower field
   names mean the generated data no longer contains field names with spaces or
   punctuation; a destination that needs to handle such names should test them
