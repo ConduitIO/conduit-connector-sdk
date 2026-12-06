@@ -17,6 +17,7 @@ package readmegen
 import (
 	"bytes"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,21 +60,18 @@ func TestGenerate_QuotedDefaultIsValidYAML(t *testing.T) {
 	is := is.New(t)
 
 	const def = `{{ index .Metadata "opencdc.collection" }} \d`
-	data := map[string]any{
-		"specification": map[string]any{
-			"name": "test-connector",
-			"destination": map[string]any{
-				"parameters": []any{
-					map[string]any{
-						"name":        "table",
-						"type":        "string",
-						"description": "table name",
-						"default":     def,
-					},
-				},
-			},
-		},
-	}
+	specYAML := `
+specification:
+  name: test-connector
+  destination:
+    parameters:
+      - name: table
+        type: string
+        description: table name
+        default: ` + strconv.Quote(def) + `
+`
+	var data map[string]any
+	is.NoErr(yaml.Unmarshal([]byte(specYAML), &data))
 
 	var buf bytes.Buffer
 	err := Generate(GenerateOptions{
