@@ -9,6 +9,17 @@ This repository contains the Go software development kit for implementing a conn
 [Conduit](https://github.com/conduitio/conduit). If you want to implement a connector in another language please
 have a look at the [connector protocol](https://github.com/conduitio/conduit-connector-protocol).
 
+## Protocol version
+
+SDK v0.17.0 and later negotiate connector protocol **v3**, the current version
+(`TestServeNegotiatesProtocolV3`). Connectors built on an SDK older than v0.17.0
+speak protocol v2. Protocol v2 and v1 are deprecated: Conduit v0.23 and later
+logs the warning `connector.protocol_deprecated` when a standalone connector
+negotiates either, and removes v2 no earlier than v0.24 and v1 no earlier than
+v0.25 (see the [Conduit v0.23.0 release notes](https://github.com/ConduitIO/conduit/blob/main/docs/releases/v0.23.0.md#connector-protocol-v1-and-v2-are-deprecated)
+and the [protocol repository](https://github.com/ConduitIO/conduit-connector-protocol#protocol-versions)).
+To clear the warning, build on SDK v0.17.0 or later.
+
 ## Quickstart
 
 Create a new folder and initialize a fresh go module:
