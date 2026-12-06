@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -88,6 +89,7 @@ func Generate(opts GenerateOptions) error {
 var funcMap = template.FuncMap{
 	"formatCommentYAML":   formatCommentYAML,
 	"formatValueYAML":     formatValueYAML,
+	"quoteYAML":           quoteYAML,
 	"zeroValueForType":    zeroValueForType,
 	"args":                args,
 	"isParameterRequired": isParameterRequired,
@@ -163,6 +165,14 @@ func formatCommentYAML(text string, indent int) string {
 	return comment
 }
 
+// quoteYAML returns value as a double-quoted YAML scalar, escaping backslashes,
+// double quotes and control characters. A default such as
+// {{ index .Metadata "opencdc.collection" }} must not end the scalar early,
+// otherwise the generated pipeline example is not valid YAML.
+func quoteYAML(value string) string {
+	return strconv.Quote(value)
+}
+
 func formatValueYAML(value string, indent int) string {
 	switch {
 	case value == "":
@@ -172,7 +182,7 @@ func formatValueYAML(value string, indent int) string {
 		formattedValue := formatMultiline(value, strings.Repeat(" ", indent), 10000)
 		return fmt.Sprintf("|\n%s", formattedValue)
 	default:
-		return fmt.Sprintf(`"%s"`, value)
+		return quoteYAML(value)
 	}
 }
 

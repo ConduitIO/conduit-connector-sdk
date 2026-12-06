@@ -17,6 +17,7 @@ package readmegen
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/conduitio/yaml/v3"
@@ -48,4 +49,52 @@ func TestGenerate(t *testing.T) {
 	is.NoErr(err)
 	want := string(wantBytes)
 	is.Equal("", cmp.Diff(want, buf.String()))
+}
+
+// TestGenerate_QuotedDefaultIsValidYAML checks that a default containing double
+// quotes and backslashes (the Go template used for topic and table names) still
+// produces a pipeline example that parses, and that the parsed value is the
+// default itself.
+func TestGenerate_QuotedDefaultIsValidYAML(t *testing.T) {
+	is := is.New(t)
+
+	const def = `{{ index .Metadata "opencdc.collection" }} \d`
+	data := map[string]any{
+		"specification": map[string]any{
+			"name": "test-connector",
+			"destination": map[string]any{
+				"parameters": []any{
+					map[string]any{
+						"name":        "table",
+						"type":        "string",
+						"description": "table name",
+						"default":     def,
+					},
+				},
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	err := Generate(GenerateOptions{
+		Data:       data,
+		ReadmePath: "./testdata/quoted_default.md",
+		Out:        &buf,
+	})
+	is.NoErr(err)
+
+	out := buf.String()
+	start := strings.Index(out, "```yaml\n")
+	end := strings.LastIndex(out, "```")
+	is.True(start >= 0 && end > start)
+
+	var doc struct {
+		Pipelines []struct {
+			Connectors []struct {
+				Settings map[string]string `yaml:"settings"`
+			} `yaml:"connectors"`
+		} `yaml:"pipelines"`
+	}
+	is.NoErr(yaml.Unmarshal([]byte(out[start+len("```yaml\n"):end]), &doc))
+	is.Equal(doc.Pipelines[0].Connectors[0].Settings["table"], def)
 }
