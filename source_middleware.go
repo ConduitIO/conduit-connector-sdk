@@ -425,25 +425,7 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 		// case, the key says so with one byte instead of repeating the shape,
 		// so a wide table's key stays under the key length limit.
 		// guard: payload-shape-key-covers-before tests=TestSourceSchemaChain_ShapeCacheKeysBefore
-		if other == nil {
-			kb.buf = append(kb.buf, 0)
-		} else if sameScalarShape(data, other) {
-			kb.buf = append(kb.buf, 2)
-		} else {
-			ob := getShapeKeyBuilder()
-			if ok = ob.appendShape(other, 0); ok {
-				switch {
-				case bytes.Equal(ob.buf, kb.buf[afterStart:]):
-					kb.buf = append(kb.buf, 2)
-				case len(ob.buf) < kb.remaining():
-					kb.buf = append(kb.buf, 1)
-					kb.buf = append(kb.buf, ob.buf...)
-				default:
-					ok = false
-				}
-			}
-			putShapeKeyBuilder(ob)
-		}
+		ok = appendOtherImageShape(kb, data, other, afterStart)
 	}
 	if !ok {
 		// Not a shape we can key exactly (or one too big to keep), take the
@@ -765,4 +747,35 @@ func (s *sourceWithEncoding) encodeWithSchema(sch schema.Schema, data any) ([]by
 	}
 
 	return encoded, nil
+}
+
+// appendOtherImageShape appends to kb the shape of a record's other image (see
+// extractSchema). It writes 0 when there is none, 2 when the image has the
+// same shape as the first one, and otherwise 1 followed by its shape. It
+// returns false when the key would not fit, and the caller then takes the
+// uncached path.
+func appendOtherImageShape(kb *shapeKeyBuilder, data, other any, afterStart int) bool {
+	switch {
+	case other == nil:
+		kb.buf = append(kb.buf, 0)
+		return true
+	case sameScalarShape(data, other):
+		kb.buf = append(kb.buf, 2)
+		return true
+	}
+	ob := getShapeKeyBuilder()
+	defer putShapeKeyBuilder(ob)
+	if !ob.appendShape(other, 0) {
+		return false
+	}
+	switch {
+	case bytes.Equal(ob.buf, kb.buf[afterStart:]):
+		kb.buf = append(kb.buf, 2)
+	case len(ob.buf) < kb.remaining():
+		kb.buf = append(kb.buf, 1)
+		kb.buf = append(kb.buf, ob.buf...)
+	default:
+		return false
+	}
+	return true
 }
