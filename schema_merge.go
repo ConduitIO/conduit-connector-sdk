@@ -148,7 +148,8 @@ func mergeRecords(path string, x, y *avro.RecordSchema) (avro.Schema, error) {
 		)
 		switch {
 		case inA && inB:
-			typ, err = mergeAvroSchemas(path+"."+n, fa.Type(), fb.Type())
+			ta, tb := dropNilPlaceholder(fa.Type(), fb.Type()), dropNilPlaceholder(fb.Type(), fa.Type())
+			typ, err = mergeAvroSchemas(path+"."+n, ta, tb)
 			if err != nil {
 				return nil, err
 			}
@@ -198,6 +199,23 @@ func newMergedUnion(path string, members []avro.Schema) (avro.Schema, error) {
 	}
 	if len(flat) == 1 {
 		return flat[0], nil
+	}
+	// The encoder resolves a list, map or record only inside ["null", X]. A
+	// union of one of them with another non-null type fails at encode time on
+	// every record, uncoded, so it is refused here with the code.
+	nonNull, complexMember := 0, false
+	for _, t := range flat {
+		switch t.Type() { //nolint:exhaustive // only these matter
+		case avro.Null:
+		case avro.Array, avro.Map, avro.Record:
+			nonNull++
+			complexMember = true
+		default:
+			nonNull++
+		}
+	}
+	if complexMember && nonNull > 1 {
+		return nil, newMergeError(path, "a union of an array, map or record with another non-null type cannot be encoded")
 	}
 	sort.SliceStable(flat, func(i, j int) bool {
 		ni, nj := flat[i].Type() == avro.Null, flat[j].Type() == avro.Null
@@ -260,4 +278,33 @@ func mergeSchemaTexts(a, b string) (string, error) {
 		return "", newMergeError("payload", err)
 	}
 	return string(text), nil
+}
+
+// dropNilPlaceholder returns t, except that when t is the schema a nil value
+// gets (a nil carries no type, so inference calls it ["null","string"]) and
+// other holds an array, map or record, it returns plain null: the nil says the
+// field is optional, the other image says what it holds. Without this a nil
+// next to a list would merge to ["null","string",array], which cannot be
+// encoded.
+func dropNilPlaceholder(t, other avro.Schema) avro.Schema {
+	u, ok := t.(*avro.UnionSchema)
+	if !ok || len(u.Types()) != 2 || !u.Nullable() {
+		return t
+	}
+	isString := false
+	for _, m := range u.Types() {
+		if m.Type() == avro.String {
+			isString = true
+		}
+	}
+	if !isString {
+		return t
+	}
+	for _, m := range unionMembers(other) {
+		switch m.Type() { //nolint:exhaustive // only these matter
+		case avro.Array, avro.Map, avro.Record:
+			return &avro.NullSchema{}
+		}
+	}
+	return t
 }

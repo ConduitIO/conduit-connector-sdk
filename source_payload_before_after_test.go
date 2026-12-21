@@ -88,8 +88,11 @@ func TestSourceSchemaChain_BeforeOnlyFieldIsKept(t *testing.T) {
 	}
 	got, sch, err := readThroughSchemaChain(t, rec)
 	if err != nil {
-		// A coded refusal is acceptable; a silent drop is not.
-		t.Logf("refused: %v", err)
+		// A coded refusal is acceptable; a silent drop or an uncoded failure
+		// is not.
+		if code, ok := CodeFromError(err); !ok || code != CodeSchemaBeforeAfterUnmergeable {
+			t.Fatalf("before-only field: uncoded failure: %v", err)
+		}
 		return
 	}
 	before := decodePayload(t, sch, got.Payload.Before)
@@ -121,12 +124,12 @@ func TestSourceSchemaChain_Mismatch(t *testing.T) {
 			before := decodePayload(t, sch, got.Payload.Before)
 			after := decodePayload(t, sch, got.Payload.After)
 			for k, v := range change.Before.(opencdc.StructuredData) {
-				if before[k] == nil {
+				if !reflect.DeepEqual(normalize(before[k]), normalize(v)) {
 					t.Errorf("before lost %q (want %#v), got %#v", k, v, before)
 				}
 			}
 			for k := range change.After.(opencdc.StructuredData) {
-				if after[k] == nil {
+				if !reflect.DeepEqual(normalize(after[k]), normalize(change.After.(opencdc.StructuredData)[k])) {
 					t.Errorf("after lost %q, got %#v", k, after)
 				}
 			}
@@ -330,5 +333,70 @@ func TestCodeFromError_IgnoresMessage(t *testing.T) {
 	wrapped := fmt.Errorf("outer: %w", &schemaMergeError{detail: "x"})
 	if code, ok := CodeFromError(wrapped); !ok || code != CodeSchemaBeforeAfterUnmergeable {
 		t.Fatalf("got %q %v", code, ok)
+	}
+}
+
+// Pairs that involve a list, a map or a nested record. The encoder resolves
+// those only inside ["null", X], so a nil next to one merges to that and is
+// delivered, and every other pair is refused with the code. None may fail
+// without it.
+func TestSourceSchemaChain_CompositePairs(t *testing.T) {
+	list := []any{"a", "b"}
+	mp := map[string]any{"k": "v"}
+	nested := opencdc.StructuredData{"x": int64(1)}
+	listOfMaps := []any{map[string]any{"k": "v"}}
+	for _, tc := range []struct {
+		name          string
+		before, after any
+		refused       bool
+	}{
+		{"nil to list", nil, list, false},
+		{"list to nil", list, nil, false},
+		{"nil to map", nil, mp, false},
+		{"map to nil", mp, nil, false},
+		{"nil to nested list of maps", nil, listOfMaps, false},
+		{"nil to nested record", nil, nested, false},
+		{"int64 to list", int64(1), list, true},
+		{"list to int64", list, int64(1), true},
+		{"list to map", list, mp, true},
+		{"map to list", mp, list, true},
+		{"map to int64", mp, int64(1), true},
+		{"string to map", "s", mp, true},
+		{"string to list", "s", list, true},
+		{"nested record to map", nested, mp, true},
+		{"nested record to int64", nested, int64(1), true},
+		{"bytes to list", []byte{1}, list, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := opencdc.Record{
+				Metadata: opencdc.Metadata{opencdc.MetadataCollection: "composite"},
+				Payload: opencdc.Change{
+					Before: opencdc.StructuredData{"id": int64(1), "f": tc.before},
+					After:  opencdc.StructuredData{"id": int64(1), "f": tc.after},
+				},
+			}
+			got, sch, err := readThroughSchemaChain(t, rec)
+			if tc.refused {
+				if err == nil {
+					t.Fatal("want a refusal")
+				}
+				if code, ok := CodeFromError(err); !ok || code != CodeSchemaBeforeAfterUnmergeable {
+					t.Fatalf("uncoded failure: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("want delivery, got %v", err)
+			}
+			for label, want := range map[string]any{"before": tc.before, "after": tc.after} {
+				d := got.Payload.Before
+				if label == "after" {
+					d = got.Payload.After
+				}
+				if v := decodePayload(t, sch, d)["f"]; !reflect.DeepEqual(normalize(v), normalize(want)) {
+					t.Errorf("%s.f: want %#v, got %#v", label, want, v)
+				}
+			}
+		})
 	}
 }

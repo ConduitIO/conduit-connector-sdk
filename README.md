@@ -206,3 +206,18 @@ For examples of simple connectors you can look at existing connectors like
 3rd party system from which records are read from or to which records they are
 written to. Examples are: topics (in Kafka), tables (in a database), indexes (in
 a search engine), and collections (in NoSQL databases).
+
+## Payload schema of records with a Before image
+
+When a source does not attach a payload schema and schema extraction is on (the default), the SDK infers one schema for
+the record's payload and encodes both `Payload.Before` and `Payload.After` with it. The schema describes both images:
+
+- A field that only one image has becomes optional. The other image decodes it as `null`: Avro cannot tell an absent
+  field from a `null` one, so a consumer that needs to tell them apart has to attach its own schema.
+- A field whose type differs between the images becomes a union of both types.
+- A field that is `nil` in one image and a list, map or nested record in the other becomes `["null", X]`.
+- Images with the same shape keep the schema they always had.
+
+Images that cannot share one schema (for example a list in one and a string in the other, which Avro cannot encode as a
+union, or two logical types of the same Avro type) stop the source with `sdk.schema.before_after_unmergeable`. Use
+`CodeFromError` to read the code from the error. A connector that attaches its own payload schema is not affected.

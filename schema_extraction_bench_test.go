@@ -16,6 +16,7 @@ package sdk
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -196,5 +197,62 @@ func BenchmarkDestinationSchemaChain_Write(b *testing.B) {
 		if _, err := dw.Write(ctx, recs[i:i+1]); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// widePayload returns a structured payload of n fields with mixed types.
+func widePayload(n int) opencdc.StructuredData {
+	p := make(opencdc.StructuredData, n)
+	for i := range n {
+		name := fmt.Sprintf("column_%03d", i)
+		switch i % 4 {
+		case 0:
+			p[name] = int64(i)
+		case 1:
+			p[name] = "text value"
+		case 2:
+			p[name] = float64(i) / 3
+		default:
+			p[name] = i%8 == 3
+		}
+	}
+	return p
+}
+
+// BenchmarkSourceSchemaChain_Update measures the default schema middleware
+// pair on update records, which carry a Before image: the images have the same
+// shape (same*), or Before has one more field (diff*), at 16 and 150 columns.
+// Every connector with before images pays this per record.
+func BenchmarkSourceSchemaChain_Update(b *testing.B) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		cols int
+		diff bool
+	}{{"same16", 16, false}, {"diff16", 16, true}, {"same150", 150, false}, {"diff150", 150, true}} {
+		b.Run(tc.name, func(b *testing.B) {
+			after := widePayload(tc.cols)
+			before := widePayload(tc.cols)
+			if tc.diff {
+				before["only_in_before"] = "x"
+			}
+			recs := make([]opencdc.Record, b.N)
+			for i := range recs {
+				recs[i] = opencdc.Record{
+					Metadata:  opencdc.Metadata{opencdc.MetadataCollection: "wide"},
+					Operation: opencdc.OperationUpdate,
+					Key:       opencdc.StructuredData{"id": int64(i)},
+					Payload:   opencdc.Change{Before: before.Clone(), After: after.Clone()},
+				}
+			}
+			src := (&SourceWithEncoding{}).Wrap(newBenchExtraction().Wrap(&stubBenchSource{recs: recs}))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := src.Read(ctx); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

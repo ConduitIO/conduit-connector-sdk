@@ -60,7 +60,7 @@ const (
 	CodeSchemaBeforeAfterUnmergeable = "sdk.schema.before_after_unmergeable"
 )
 
-var batchCodes = []string{
+var sdkCodes = []string{
 	CodeSchemaBeforeAfterUnmergeable,
 	CodeBatchUnboundedWait,
 	CodeBatchSizeDefaulted,
@@ -71,8 +71,8 @@ var batchCodes = []string{
 // identifier character and not followed by one, so "x"+code and code+".y" do
 // not match, while "...: code: message" and "code." at the end of a sentence do.
 var codeRegexps = func() map[string]*regexp.Regexp {
-	m := make(map[string]*regexp.Regexp, len(batchCodes))
-	for _, c := range batchCodes {
+	m := make(map[string]*regexp.Regexp, len(sdkCodes))
+	for _, c := range sdkCodes {
 		m[c] = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(c) + `(?:$|[^A-Za-z0-9_.-]|\.(?:$|[^A-Za-z0-9_]))`)
 	}
 	return m
@@ -86,7 +86,7 @@ func CodeFromMessage(msg string) (string, bool) {
 		return "", false
 	}
 	best, bestIdx := "", -1
-	for _, c := range batchCodes {
+	for _, c := range sdkCodes {
 		loc := codeRegexps[c].FindStringIndex(msg)
 		if loc != nil && (bestIdx < 0 || loc[0] < bestIdx) {
 			best, bestIdx = c, loc[0]
@@ -116,7 +116,7 @@ func CodeFromError(err error) (string, bool) {
 		return "", false
 	}
 	code := coded.Code()
-	for _, c := range batchCodes {
+	for _, c := range sdkCodes {
 		if c == code {
 			return code, true
 		}

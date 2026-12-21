@@ -15,6 +15,7 @@
 package sdk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -364,7 +365,7 @@ func (s *sourceWithSchemaExtraction) extractPayloadSchema(ctx context.Context, r
 
 	sch, err := s.extractSchema(ctx, schemaKindPayload, val, other, *s.config.PayloadSubject, rec.Metadata)
 	if err != nil {
-		return schema.Schema{}, fmt.Errorf("failed to extract schema for payload: %w", err)
+		return schema.Schema{}, err // the caller adds the context
 	}
 
 	return sch, nil
@@ -414,17 +415,34 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 	} else {
 		kb.buf = append(kb.buf, 0)
 	}
-	ok = ok && kb.appendString(baseSubject) && kb.appendShape(data, 0)
+	ok = ok && kb.appendString(baseSubject)
+	afterStart := len(kb.buf)
+	ok = ok && kb.appendShape(data, 0)
 	if ok {
 		// The second image is an input of inference too: without it two
 		// updates with the same After and different Before would share a
-		// schema.
+		// schema. When both images have the same shape, which is the common
+		// case, the key says so with one byte instead of repeating the shape,
+		// so a wide table's key stays under the key length limit.
 		// guard: payload-shape-key-covers-before tests=TestSourceSchemaChain_ShapeCacheKeysBefore
 		if other == nil {
 			kb.buf = append(kb.buf, 0)
+		} else if sameScalarShape(data, other) {
+			kb.buf = append(kb.buf, 2)
 		} else {
-			kb.buf = append(kb.buf, 1)
-			ok = kb.appendShape(other, 0)
+			ob := getShapeKeyBuilder()
+			if ok = ob.appendShape(other, 0); ok {
+				switch {
+				case bytes.Equal(ob.buf, kb.buf[afterStart:]):
+					kb.buf = append(kb.buf, 2)
+				case len(ob.buf) < kb.remaining():
+					kb.buf = append(kb.buf, 1)
+					kb.buf = append(kb.buf, ob.buf...)
+				default:
+					ok = false
+				}
+			}
+			putShapeKeyBuilder(ob)
 		}
 	}
 	if !ok {
