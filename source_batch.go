@@ -467,6 +467,15 @@ func (s *sourceWithBatch) waitReaders(ctx context.Context) error {
 	if timeout <= 0 {
 		timeout = defaultReaderExitTimeout
 	}
+	return waitReaderExit(ctx, exited, timeout)
+}
+
+// waitReaderExit returns nil once exited is closed, or a
+// [CodeSourceReaderNotStopped] error when timeout or ctx expires first. An exit
+// that races the expiry wins. Both the batch middleware (read-ahead goroutines)
+// and the source adapter (Run's read loop in passthrough mode) bound their
+// Teardown wait with it, so the two paths share one contract.
+func waitReaderExit(ctx context.Context, exited <-chan struct{}, timeout time.Duration) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
@@ -485,7 +494,7 @@ func (s *sourceWithBatch) waitReaders(ctx context.Context) error {
 		default:
 		}
 	}
-	// guard: teardown-wait-is-bounded tests=^TestSourceWithBatch_Teardown_BoundedWait
+	// guard: teardown-wait-is-bounded tests=^TestSource(WithBatch|PluginAdapter)_Teardown_BoundedWait
 	if cause != nil {
 		return &readerNotStoppedError{cause: cause}
 	}

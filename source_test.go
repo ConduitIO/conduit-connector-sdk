@@ -247,9 +247,11 @@ func TestSourcePluginAdapter_Run_Stuck(t *testing.T) {
 
 	teardownTimeout = time.Second
 	stopTimeout = time.Second
+	sourceReaderExitTimeout = time.Second
 	defer func() {
 		teardownTimeout = time.Minute // reset
 		stopTimeout = time.Minute
+		sourceReaderExitTimeout = defaultReaderExitTimeout
 	}()
 
 	srcPlugin := NewSourcePlugin(src, pconnector.PluginConfig{}, config.Parameters{}).(*sourcePluginAdapter)
@@ -279,7 +281,9 @@ func TestSourcePluginAdapter_Run_Stuck(t *testing.T) {
 	go func() {
 		defer close(runDone)
 		err := srcPlugin.Run(ctx, stream)
-		is.Equal("forceful teardown", err.Error())
+		code, ok := CodeFromError(err)
+		is.True(ok)
+		is.Equal(code, CodeSourceReaderNotStopped)
 	}()
 
 	clientStream := stream.Client()
@@ -292,10 +296,13 @@ func TestSourcePluginAdapter_Run_Stuck(t *testing.T) {
 	is.True(errors.Is(err, context.DeadlineExceeded))
 	is.Equal(nil, stopResp.LastPosition) // unexpected last position
 
-	// the connector is still blocking, teardown should detach the goroutine
-	src.EXPECT().Teardown(gomock.Any()).Return(nil)
+	// The connector is still blocking. Teardown must not call the connector's
+	// Teardown beside the live Read (no Teardown EXPECT: gomock fails the test
+	// if it is called), and returns the coded error instead (#453).
 	_, err = srcPlugin.Teardown(ctx, pconnector.SourceTeardownRequest{})
-	is.True(errors.Is(err, context.DeadlineExceeded))
+	code, ok := CodeFromError(err)
+	is.True(ok)
+	is.Equal(code, CodeSourceReaderNotStopped)
 
 	// wait for Run to exit, teardown killed it
 	<-runDone
