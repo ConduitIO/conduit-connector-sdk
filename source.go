@@ -43,6 +43,11 @@ var (
 	// connector's Teardown is called while the Write is still running, and
 	// that Write is not acked. A variable so tests can shorten it.
 	destinationTeardownTimeout = time.Minute
+	// sourceReaderExitTimeout bounds how long the source adapter's Teardown
+	// waits for Run's read loop to leave the connector's Read/ReadN after
+	// cancelling its context. It matches the batch middleware's bound
+	// ([defaultReaderExitTimeout]). A variable so tests can shorten it.
+	sourceReaderExitTimeout = defaultReaderExitTimeout
 )
 
 // Source fetches records from 3rd party resources and sends them to Conduit.
@@ -457,8 +462,29 @@ func (a *sourcePluginAdapter) Teardown(ctx context.Context, _ pconnector.SourceT
 		if a.openCancel != nil {
 			a.openCancel()
 		}
+		// guard: teardown-cancels-run-read tests=^TestSourcePluginAdapter_Teardown_WaitsForInFlightRead
 		if a.readCancel != nil {
 			a.readCancel()
+		}
+
+		// Invariant 3: the connector never sees Read or ReadN concurrently
+		// with, or after, its own Teardown. In passthrough mode
+		// (sdk.batch.size 0, sdk.batch.delay 0), or without the batch
+		// middleware, runRead calls the connector's ReadN/Read directly, so
+		// wait for it to return. The wait is bounded like the batch
+		// middleware's: when it expires, return CodeSourceReaderNotStopped and
+		// do NOT call the connector's Teardown beside the live Read. Records
+		// that Read returns afterwards are never acked and replay from the
+		// last acked position.
+		// guard: teardown-skips-connector-on-stuck-read tests=^TestSourcePluginAdapter_(Teardown_BoundedWaitForStuckRead|Run_Stuck)$
+		if err := a.waitForRead(ctx); err != nil {
+			Logger(ctx).Error().Err(err).
+				Str("code", CodeSourceReaderNotStopped).
+				Msg("Read did not return after its context was cancelled, skipping the connector's Teardown")
+			// Release Run so it returns the coded error to the caller instead
+			// of blocking on a Read that may never return.
+			a.t.Kill(err)
+			return err
 		}
 
 		var waitErr error
@@ -498,6 +524,17 @@ func (a *sourcePluginAdapter) LifecycleOnDeleted(ctx context.Context, req pconne
 	ctx = internal.Enrich(ctx, a.cfg)
 
 	return pconnector.SourceLifecycleOnDeletedResponse{}, a.impl.LifecycleOnDeleted(ctx, req.Config)
+}
+
+// waitForRead returns nil once Run's read loop has exited (or Run never
+// started it), or a [CodeSourceReaderNotStopped] error when
+// sourceReaderExitTimeout or ctx expires first. Callers cancel the read
+// context first.
+func (a *sourcePluginAdapter) waitForRead(ctx context.Context) error {
+	if a.readDone == nil {
+		return nil // Run was never called
+	}
+	return waitReaderExit(ctx, a.readDone, sourceReaderExitTimeout)
 }
 
 // waitForRun returns once the Run function returns or the context gets

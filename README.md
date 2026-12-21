@@ -112,10 +112,11 @@ records at once, even if the connector's `ReadN` ignores `n`.
 - A read error after some records were collected delivers those records first,
   then the error.
 - **Teardown contract.** The context passed to `Open` is cancelled when
-  `Teardown` starts, even if the caller never cancelled it. With read-ahead
-  batching on, `Teardown` waits for an in-flight `Open`, `Read` or `ReadN` to
-  return before it calls your `Teardown`, so your `Teardown` never runs beside
-  them. `Open`, `Read` and `ReadN` must therefore return when their context is
+  `Teardown` starts, even if the caller never cancelled it. `Teardown` cancels
+  and waits for an in-flight `Open`, `Read` or `ReadN` to return before it calls
+  your `Teardown`, so your `Teardown` never runs beside them. This holds with
+  read-ahead batching on and in passthrough mode (`sdk.batch.size: 0` and
+  `sdk.batch.delay: 0`), where the SDK calls your `ReadN` directly. `Open`, `Read` and `ReadN` must therefore return when their context is
   done. If one does not return within 30 seconds (or the context passed to
   `Teardown` ends first), `Teardown` returns an error with the code
   `sdk.source.reader_not_stopped` and your `Teardown` is **not called**: running
