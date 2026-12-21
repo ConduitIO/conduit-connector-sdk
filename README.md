@@ -111,6 +111,19 @@ records at once, even if the connector's `ReadN` ignores `n`.
   early.
 - A read error after some records were collected delivers those records first,
   then the error.
+- **Teardown contract.** The context passed to `Open` is cancelled when
+  `Teardown` starts, even if the caller never cancelled it. With read-ahead
+  batching on, `Teardown` waits for an in-flight `Open`, `Read` or `ReadN` to
+  return before it calls your `Teardown`, so your `Teardown` never runs beside
+  them. `Open`, `Read` and `ReadN` must therefore return when their context is
+  done. If one does not return within 30 seconds (or the context passed to
+  `Teardown` ends first), `Teardown` returns an error with the code
+  `sdk.source.reader_not_stopped` and your `Teardown` is **not called**: running
+  it beside the live call would be a use-after-close. The wait is repeated if
+  `Teardown` is called again. Calling `Open` on a source after `Teardown` on the
+  same instance returns an error; create a new source instead. Records read
+  ahead but not yet returned are dropped at `Teardown` and replay from the last
+  acked position.
 
 The SDK logs a warning with a stable `code` field for settings it normalizes:
 
@@ -119,6 +132,7 @@ The SDK logs a warning with a stable `code` field for settings it normalizes:
 | `sdk.batch.size_defaulted` | `sdk.batch.delay` is set while `sdk.batch.size` is 0; the SDK uses a batch size of 1000. | Set `sdk.batch.size`. |
 | `sdk.batch.drain_semantics_pending` | An explicit `sdk.batch.size` above 0 with `sdk.batch.delay` 0 waits for a full batch today and will mean "return what is queued" two minor releases from v0.18.0. | Set `sdk.batch.delay` above 0 to keep full batches. |
 | `sdk.batch.unbounded_wait` | A full batch is awaited with no deadline. | Set `sdk.batch.delay` above 0. |
+| `sdk.source.reader_not_stopped` | Returned by `Teardown` (not logged as a warning): the connector's `Open`, `Read` or `ReadN` did not return within 30 seconds of its context being cancelled, so the connector's `Teardown` was skipped. | Make `Open`, `Read` and `ReadN` return when their context is done. |
 
 **Q: How to identify the source from which a record originated?**
 

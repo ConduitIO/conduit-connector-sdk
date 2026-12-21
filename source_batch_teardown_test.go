@@ -264,9 +264,9 @@ func TestSourceWithBatch_Teardown_WaitsForInFlightOpen(t *testing.T) {
 
 	withDeadline(t, "Teardown", func() { is.NoErr(mw.Teardown(context.Background())) })
 
-	is.True(<-openErr != nil)
 	is.Equal(src.tdDuringOpen.Load(), int32(0)) // Teardown never overlapped Open
 	is.Equal(src.tornDown.Load(), int32(1))     // the connector is still torn down
+	withDeadline(t, "Open to return", func() { is.True(<-openErr != nil) })
 	is.Equal(src.reads.Load(), int32(0))
 }
 
@@ -292,7 +292,7 @@ func TestSourceWithBatch_Teardown_BoundedWaitForStuckOpen(t *testing.T) {
 	is.Equal(src.tornDown.Load(), int32(0))
 
 	close(release)
-	is.True(<-openErr != nil) // Teardown began, so the Open reports it instead of starting a reader
+	withDeadline(t, "Open to return", func() { is.True(<-openErr != nil) }) // Teardown began, so the Open reports it instead of starting a reader
 	withDeadline(t, "retried Teardown", func() { is.NoErr(mw.Teardown(context.Background())) })
 	is.Equal(src.tdDuringOpen.Load(), int32(0))
 	is.Equal(src.tornDown.Load(), int32(1))

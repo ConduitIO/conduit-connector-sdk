@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduitio/conduit-commons/cchan"
@@ -281,12 +282,15 @@ type sourceWithBatch struct {
 	// readers counts an in-flight Open and the read-ahead goroutines (runReadN,
 	// runRead). Teardown waits on it before the connector's Teardown runs.
 	readers sync.WaitGroup
-	// readersMu guards stopped and orders readers.Add against Teardown: a
+	// readersMu orders readers.Add against Teardown: a
 	// goroutine is only added while stopped is false, so Teardown's Wait never
 	// races an Add.
 	readersMu sync.Mutex
 	// stopped is set by Teardown, also when Open never ran (stop is nil then).
-	stopped bool
+	// It is written only under readersMu; it is atomic so the per-record checks
+	// in the read loops do not take the lock. Checks that must order against
+	// readers.Add (startReader, Open) read it under readersMu.
+	stopped atomic.Bool
 	// cancelRead cancels the context the read-ahead goroutines hand to the
 	// connector. Teardown calls it, so a Read that honours its context returns
 	// even when the caller's Open context is never cancelled.
@@ -330,19 +334,19 @@ func (s *sourceWithBatch) Open(ctx context.Context, pos opencdc.Position) error 
 	// connector's Teardown. The same context feeds the read-ahead goroutines.
 	s.readersMu.Lock()
 	// guard: no-open-after-teardown tests=TestSourceWithBatch_Teardown_BeforeOpen
-	if s.stopped {
+	if s.stopped.Load() {
 		s.readersMu.Unlock()
 		return errors.New("source was torn down before Open")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s.cancelRead = cancel
+	// guard: teardown-waits-for-open tests=TestSourceWithBatch_Teardown_WaitsForInFlightOpen
 	s.readers.Add(1)
 	s.readersMu.Unlock()
 	defer s.readers.Done()
 
-	// guard: teardown-waits-for-open tests=TestSourceWithBatch_Teardown_WaitsForInFlightOpen
-	err := s.Source.Open(ctx, pos)
-	if err != nil {
+	if err := s.Source.Open(ctx, pos); err != nil {
+		cancel() // nothing was started on this context
 		return err
 	}
 
@@ -388,7 +392,7 @@ func (s *sourceWithBatch) startReader(fn func()) bool {
 	s.readersMu.Lock()
 	defer s.readersMu.Unlock()
 	// guard: no-reader-starts-after-teardown tests=TestSourceWithBatch_Teardown_BeforeReaderStarts
-	if s.stopped {
+	if s.stopped.Load() {
 		return false
 	}
 	s.readers.Add(1)
@@ -403,7 +407,7 @@ func (s *sourceWithBatch) startReader(fn func()) bool {
 func (s *sourceWithBatch) isStopping() bool {
 	s.readersMu.Lock()
 	defer s.readersMu.Unlock()
-	return s.stopped
+	return s.stopped.Load()
 }
 
 // Teardown stops the read-ahead goroutines, waits for them to leave the
@@ -424,7 +428,7 @@ func (s *sourceWithBatch) isStopping() bool {
 func (s *sourceWithBatch) Teardown(ctx context.Context) error {
 	s.readersMu.Lock()
 	s.stopOnce.Do(func() {
-		s.stopped = true
+		s.stopped.Store(true)
 		if s.stop != nil { // nil when Teardown runs before Open
 			close(s.stop)
 		}
@@ -436,15 +440,22 @@ func (s *sourceWithBatch) Teardown(ctx context.Context) error {
 		cancel()
 	}
 
-	// guard: teardown-waits-for-reader tests=TestSourceWithBatch_Teardown_WaitsForInFlightRead
+	// guard: teardown-waits-for-reader tests=^TestSourceWithBatch_Teardown_(WaitsForInFlightRead|BoundedWait)
 	if err := s.waitReaders(ctx); err != nil {
 		return err
 	}
 	return s.Source.Teardown(ctx)
 }
 
-// waitReaders returns nil once every read-ahead goroutine has exited, or a
-// [CodeSourceReaderNotStopped] error when the timeout or ctx expires first.
+// waitReaders returns nil once an in-flight Open and every read-ahead
+// goroutine have exited, or a [CodeSourceReaderNotStopped] error when the
+// timeout or ctx expires first.
+//
+// Each call starts one helper goroutine that blocks in readers.Wait. When the
+// wait expires the helper stays until the stuck call returns, so a Teardown
+// that is retried while the connector is still stuck leaves one helper per
+// expired wait. They all exit when the connector's call finally returns; the
+// number is bounded by the number of Teardown calls.
 func (s *sourceWithBatch) waitReaders(ctx context.Context) error {
 	exited := make(chan struct{})
 	go func() {
@@ -459,26 +470,30 @@ func (s *sourceWithBatch) waitReaders(ctx context.Context) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	var cause error
+	var cause error // set when the wait expired
 	select {
 	case <-exited:
-		return nil
 	case <-timer.C:
 		cause = fmt.Errorf("still running after %s", timeout)
 	case <-ctx.Done():
 		cause = ctx.Err()
 	}
-	select { // an exit that raced the expiry wins
-	case <-exited:
-		return nil
-	default:
+	if cause != nil {
+		select { // an exit that raced the expiry wins
+		case <-exited:
+			cause = nil
+		default:
+		}
 	}
-	// guard: teardown-wait-is-bounded tests=TestSourceWithBatch_Teardown_BoundedWaitReturnsCode
-	return &readerNotStoppedError{cause: cause}
+	// guard: teardown-wait-is-bounded tests=^TestSourceWithBatch_Teardown_BoundedWait
+	if cause != nil {
+		return &readerNotStoppedError{cause: cause}
+	}
+	return nil
 }
 
 // readerNotStoppedError is returned by Teardown when a read-ahead goroutine is
-// still inside the connector's Read or ReadN.
+// still inside the connector's Open, Read or ReadN.
 type readerNotStoppedError struct{ cause error }
 
 func (e *readerNotStoppedError) Code() string  { return CodeSourceReaderNotStopped }
