@@ -49,9 +49,18 @@ const (
 	// will mean "return what is already queued" in a later SDK release. Fix:
 	// set sdk.batch.delay above 0 to keep full batches.
 	CodeBatchDrainSemanticsPending = "sdk.batch.drain_semantics_pending"
+
+	// CodeSchemaBeforeAfterUnmergeable reports a record whose Before and After
+	// payloads have shapes the SDK cannot describe with one payload schema (for
+	// example a field that is a fixed of one size in Before and another in
+	// After). The SDK stops the source instead of writing one image with the
+	// other's schema and losing fields. Fix: make both images use the same
+	// type for the field, or set sdk.schema.extract.payload.enabled to false.
+	CodeSchemaBeforeAfterUnmergeable = "sdk.schema.before_after_unmergeable"
 )
 
 var batchCodes = []string{
+	CodeSchemaBeforeAfterUnmergeable,
 	CodeBatchUnboundedWait,
 	CodeBatchSizeDefaulted,
 	CodeBatchDrainSemanticsPending,

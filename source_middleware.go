@@ -285,7 +285,7 @@ func (s *sourceWithSchemaExtraction) extractKeySchema(ctx context.Context, rec o
 	}
 
 	// No schema subject or version is attached, we need to extract the schema.
-	sch, err := s.extractSchema(ctx, schemaKindKey, rec.Key, *s.config.KeySubject, rec.Metadata)
+	sch, err := s.extractSchema(ctx, schemaKindKey, rec.Key, nil, *s.config.KeySubject, rec.Metadata)
 	if err != nil {
 		return schema.Schema{}, fmt.Errorf("failed to extract schema for key: %w", err)
 	}
@@ -349,12 +349,20 @@ func (s *sourceWithSchemaExtraction) extractPayloadSchema(ctx context.Context, r
 
 	// No schema subject or version is attached, we need to extract the schema.
 	val := rec.Payload.After
+	var other any
 	if _, ok := val.(opencdc.StructuredData); !ok {
 		// use before as a fallback
 		val = rec.Payload.Before
+	} else if _, ok := rec.Payload.Before.(opencdc.StructuredData); ok {
+		// Invariant 6: Before is encoded with this schema too (see
+		// sourceWithEncoding.encodePayload), so the schema must describe both
+		// images. Inferring it from After alone dropped fields that only
+		// Before has, and failed every record whose images differ in shape.
+		// guard: payload-schema-covers-before tests=TestSourceSchemaChain_BeforeOnlyFieldIsKept
+		other = rec.Payload.Before
 	}
 
-	sch, err := s.extractSchema(ctx, schemaKindPayload, val, *s.config.PayloadSubject, rec.Metadata)
+	sch, err := s.extractSchema(ctx, schemaKindPayload, val, other, *s.config.PayloadSubject, rec.Metadata)
 	if err != nil {
 		return schema.Schema{}, fmt.Errorf("failed to extract schema for payload: %w", err)
 	}
@@ -374,7 +382,7 @@ const (
 // shape (same field names and value types, see shapeKeyBuilder) go to the same
 // subject with the same schema bytes, so after the first one the result is
 // served from the shape cache without inferring or registering anything.
-func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byte, data any, baseSubject string, md opencdc.Metadata) (schema.Schema, error) {
+func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byte, data, other any, baseSubject string, md opencdc.Metadata) (schema.Schema, error) {
 	// Same as md.GetCollection() == nil, an empty collection counts as none,
 	// without building an error for every record that has no collection.
 	collection := md[opencdc.MetadataCollection]
@@ -389,7 +397,7 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 
 	now := time.Now()
 	if s.shapes.skip(now) {
-		return s.schemaForType(ctx, data, subjectOf()) // shapes aren't repeating
+		return s.schemaForType(ctx, data, other, subjectOf()) // shapes aren't repeating
 	}
 
 	// Everything that influences what ends up registered must be in the key:
@@ -406,10 +414,23 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 	} else {
 		kb.buf = append(kb.buf, 0)
 	}
-	if !ok || !kb.appendString(baseSubject) || !kb.appendShape(data, 0) {
+	ok = ok && kb.appendString(baseSubject) && kb.appendShape(data, 0)
+	if ok {
+		// The second image is an input of inference too: without it two
+		// updates with the same After and different Before would share a
+		// schema.
+		// guard: payload-shape-key-covers-before tests=TestSourceSchemaChain_ShapeCacheKeysBefore
+		if other == nil {
+			kb.buf = append(kb.buf, 0)
+		} else {
+			kb.buf = append(kb.buf, 1)
+			ok = kb.appendShape(other, 0)
+		}
+	}
+	if !ok {
 		// Not a shape we can key exactly (or one too big to keep), take the
 		// slow path.
-		return s.schemaForType(ctx, data, subjectOf())
+		return s.schemaForType(ctx, data, other, subjectOf())
 	}
 
 	if sch, ok := s.shapes.get(kb.buf, now); ok {
@@ -422,7 +443,7 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 			"skipping it for %s; schema extraction is expensive for records whose field names or value types vary from record to record", schemaShapeChurnWindow, schemaShapeChurnCooldown)
 	}
 
-	sch, err := s.schemaForType(ctx, data, subjectOf())
+	sch, err := s.schemaForType(ctx, data, other, subjectOf())
 	if err != nil {
 		return schema.Schema{}, err // errors are not cached
 	}
@@ -430,13 +451,27 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 	return sch, nil
 }
 
-func (s *sourceWithSchemaExtraction) schemaForType(ctx context.Context, data any, subject string) (schema.Schema, error) {
+// schemaForType registers the schema of data under subject. When other is not
+// nil it is the record's other image, and the schema is the merge of both
+// images' schemas (see mergeAvroSchemas).
+func (s *sourceWithSchemaExtraction) schemaForType(ctx context.Context, data, other any, subject string) (schema.Schema, error) {
 	srd, err := schema.KnownSerdeFactories[s.config.SchemaType()].SerdeForType(data)
 	if err != nil {
 		return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", err)
 	}
+	schemaText := srd.String()
 
-	sch, err := schema.Create(ctx, s.config.SchemaType(), subject, []byte(srd.String()))
+	if other != nil {
+		osrd, err := schema.KnownSerdeFactories[s.config.SchemaType()].SerdeForType(other)
+		if err != nil {
+			return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", err)
+		}
+		if schemaText, err = mergeSchemaTexts(schemaText, osrd.String()); err != nil {
+			return schema.Schema{}, err
+		}
+	}
+
+	sch, err := schema.Create(ctx, s.config.SchemaType(), subject, []byte(schemaText))
 	if err != nil {
 		return schema.Schema{}, fmt.Errorf("failed to create schema: %w", err)
 	}

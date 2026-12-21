@@ -1,0 +1,246 @@
+// Copyright © 2026 Meroxa, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package sdk
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/iskorotkov/avro/v2"
+)
+
+// errSchemaUnmergeable is wrapped by every merge failure. The message carries
+// [CodeSchemaBeforeAfterUnmergeable].
+var errSchemaUnmergeable = errors.New(CodeSchemaBeforeAfterUnmergeable + ": payload schemas of before and after cannot be merged")
+
+// mergeAvroSchemas returns one schema that both a and b are valid instances of
+// (the schemas of a record's Before and After). It never narrows: a field
+// present in one image only becomes optional (a union with null, default
+// null), a field whose type differs becomes a union of both types, and nested
+// records, arrays and maps are merged the same way. When the schemas agree it
+// returns a unchanged, so records whose images have the same shape keep the
+// schema they always had.
+//
+// Invariant 6: the merge exists so that encoding Before with the payload
+// schema can never drop a field or fail; when no merge is possible it returns
+// an error carrying [CodeSchemaBeforeAfterUnmergeable] instead of choosing one
+// image's schema.
+func mergeAvroSchemas(path string, a, b avro.Schema) (avro.Schema, error) {
+	if a.Fingerprint() == b.Fingerprint() {
+		return a, nil
+	}
+	ma, mb := unionMembers(a), unionMembers(b)
+	out := make([]avro.Schema, 0, len(ma)+len(mb))
+	out = append(out, ma...)
+	for _, t := range mb {
+		merged := false
+		for i, o := range out {
+			if o.Fingerprint() == t.Fingerprint() {
+				merged = true
+				break
+			}
+			if o.Type() != t.Type() {
+				continue
+			}
+			m, err := mergeSameKind(path, o, t)
+			if err != nil {
+				return nil, err
+			}
+			out[i], merged = m, true
+			break
+		}
+		if !merged {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 1 {
+		return out[0], nil
+	}
+	return newMergedUnion(path, out)
+}
+
+// mergeSameKind merges two non-union schemas of the same avro type that are not
+// identical.
+func mergeSameKind(path string, a, b avro.Schema) (avro.Schema, error) {
+	switch x := a.(type) {
+	case *avro.RecordSchema:
+		y, ok := b.(*avro.RecordSchema)
+		if !ok || x.FullName() != y.FullName() {
+			return nil, unmergeable(path, a, b)
+		}
+		return mergeRecords(path, x, y)
+	case *avro.ArraySchema:
+		y, ok := b.(*avro.ArraySchema)
+		if !ok {
+			return nil, unmergeable(path, a, b)
+		}
+		items, err := mergeAvroSchemas(path+".item", x.Items(), y.Items())
+		if err != nil {
+			return nil, err
+		}
+		return avro.NewArraySchema(items), nil
+	case *avro.MapSchema:
+		y, ok := b.(*avro.MapSchema)
+		if !ok {
+			return nil, unmergeable(path, a, b)
+		}
+		vals, err := mergeAvroSchemas(path+".value", x.Values(), y.Values())
+		if err != nil {
+			return nil, err
+		}
+		return avro.NewMapSchema(vals), nil
+	default:
+		// Same primitive type with a different logical type, or fixed types
+		// that differ: an avro union cannot hold both, and neither is wider.
+		return nil, unmergeable(path, a, b)
+	}
+}
+
+func mergeRecords(path string, x, y *avro.RecordSchema) (avro.Schema, error) {
+	fx, fy := fieldsByName(x), fieldsByName(y)
+	names := make([]string, 0, len(fx)+len(fy))
+	for n := range fx {
+		names = append(names, n)
+	}
+	for n := range fy {
+		if _, ok := fx[n]; !ok {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+
+	fields := make([]*avro.Field, 0, len(names))
+	for _, n := range names {
+		fa, inA := fx[n]
+		fb, inB := fy[n]
+		var (
+			typ avro.Schema
+			opt []avro.SchemaOption
+			err error
+		)
+		switch {
+		case inA && inB:
+			typ, err = mergeAvroSchemas(path+"."+n, fa.Type(), fb.Type())
+			if err != nil {
+				return nil, err
+			}
+			if fa.HasDefault() {
+				opt = append(opt, avro.WithDefault(fa.Default()))
+			} else if fb.HasDefault() {
+				opt = append(opt, avro.WithDefault(fb.Default()))
+			}
+		default:
+			// Only in one image: optional, so the other image can leave it out.
+			one := fa
+			if !inA {
+				one = fb
+			}
+			typ, err = newMergedUnion(path+"."+n, append(unionMembers(one.Type()), &avro.NullSchema{}))
+			if err != nil {
+				return nil, err
+			}
+			opt = append(opt, avro.WithDefault(nil))
+		}
+		f, err := avro.NewField(n, typ, opt...)
+		if err != nil {
+			return nil, fmt.Errorf("%s.%s: %w: %w", path, n, errSchemaUnmergeable, err)
+		}
+		fields = append(fields, f)
+	}
+	rs, err := avro.NewRecordSchema(x.Name(), x.Namespace(), fields)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", path, errSchemaUnmergeable, err)
+	}
+	return rs, nil
+}
+
+// newMergedUnion builds a union of members with null first (a field default of
+// null must match the first branch) and the others in a fixed order, so the
+// same two inputs always give the same schema bytes.
+func newMergedUnion(path string, members []avro.Schema) (avro.Schema, error) {
+	seen := make(map[[32]byte]bool, len(members))
+	flat := make([]avro.Schema, 0, len(members))
+	for _, m := range members {
+		for _, t := range unionMembers(m) {
+			if fp := t.Fingerprint(); !seen[fp] {
+				seen[fp] = true
+				flat = append(flat, t)
+			}
+		}
+	}
+	if len(flat) == 1 {
+		return flat[0], nil
+	}
+	sort.SliceStable(flat, func(i, j int) bool {
+		ni, nj := flat[i].Type() == avro.Null, flat[j].Type() == avro.Null
+		if ni != nj {
+			return ni
+		}
+		return flat[i].String() < flat[j].String()
+	})
+	u, err := avro.NewUnionSchema(flat)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", path, errSchemaUnmergeable, err)
+	}
+	return u, nil
+}
+
+func unionMembers(s avro.Schema) []avro.Schema {
+	if u, ok := s.(*avro.UnionSchema); ok {
+		return append([]avro.Schema(nil), u.Types()...)
+	}
+	return []avro.Schema{s}
+}
+
+func fieldsByName(r *avro.RecordSchema) map[string]*avro.Field {
+	m := make(map[string]*avro.Field, len(r.Fields()))
+	for _, f := range r.Fields() {
+		m[f.Name()] = f
+	}
+	return m
+}
+
+func unmergeable(path string, a, b avro.Schema) error {
+	return fmt.Errorf("%s: %w: %s and %s have no common schema", path, errSchemaUnmergeable, a.String(), b.String())
+}
+
+// mergeSchemaTexts merges the Avro schemas in a and b (JSON text) and returns
+// the text of the merged schema. Equal texts are returned as they are.
+func mergeSchemaTexts(a, b string) (string, error) {
+	if a == b {
+		return a, nil
+	}
+	sa, err := avro.Parse(a)
+	if err != nil {
+		return "", fmt.Errorf("%w: parse the after schema: %w", errSchemaUnmergeable, err)
+	}
+	sb, err := avro.Parse(b)
+	if err != nil {
+		return "", fmt.Errorf("%w: parse the before schema: %w", errSchemaUnmergeable, err)
+	}
+	m, err := mergeAvroSchemas("payload", sa, sb)
+	if err != nil {
+		return "", err
+	}
+	// String() is the canonical form and leaves out field defaults, which the
+	// optional fields need; MarshalJSON keeps them.
+	text, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errSchemaUnmergeable, err)
+	}
+	return string(text), nil
+}
