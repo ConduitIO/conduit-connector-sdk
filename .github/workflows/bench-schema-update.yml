@@ -1,0 +1,61 @@
+name: bench-schema-update
+# Throwaway branch for ConduitIO/conduit-connector-sdk#451: interleaved base/head/base
+# A/A run of the schema update benchmarks on a fresh runner.
+on:
+  push:
+    branches: [bench/payload-schema-451]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build base and head test binaries
+        run: |
+          set -e
+          BASE=$(git merge-base origin/main HEAD)
+          echo "base=$BASE head=$(git rev-parse HEAD)"
+          go test -c -o head.test .
+          cp schema_extraction_bench_test.go /tmp/bench_file.go
+          git worktree add /tmp/base "$BASE"
+          cp /tmp/bench_file.go /tmp/base/schema_extraction_bench_test.go
+          (cd /tmp/base && go test -c -o "$GITHUB_WORKSPACE/base.test" .)
+      - name: Run interleaved base, head, base
+        run: |
+          nproc; uptime
+          for i in $(seq 10); do
+            for b in base head base2; do
+              bin=$b; [ "$b" = base2 ] && bin=base
+              GOMAXPROCS=4 ./$bin.test -test.run '^$' -test.bench 'BenchmarkSourceSchemaChain_Update|BenchmarkSourceSchemaChain_Read' -test.benchtime=20000x -test.benchmem -test.count=1 >> out_$b.txt
+            done
+          done
+          uptime
+      - name: Summarize
+        run: |
+          python3 - <<'PY'
+          import re,statistics as st
+          def load(f):
+              d={}
+              for l in open(f):
+                  m=re.match(r'Benchmark(\S+?)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op',l)
+                  if m: d.setdefault(m[1],[]).append(float(m[2]))
+              return d
+          b,h,b2=load('out_base.txt'),load('out_head.txt'),load('out_base2.txt')
+          print("%-30s %9s %9s %9s %8s %8s %8s"%("bench","base","head","base2","head/b","AA gap","b range"))
+          for k in b:
+              mb,mh,m2=st.median(b[k]),st.median(h[k]),st.median(b2[k])
+              rng=(max(b[k])-min(b[k]))/2/mb*100
+              print("%-30s %9.0f %9.0f %9.0f %+7.1f%% %7.1f%% %7.1f%%"%(k,mb,mh,m2,(mh/mb-1)*100,abs(m2/mb-1)*100,rng))
+          PY
+          cat out_base.txt out_head.txt out_base2.txt | grep -c Benchmark
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-out
+          path: out_*.txt
