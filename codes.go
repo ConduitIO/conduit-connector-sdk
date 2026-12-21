@@ -51,6 +51,13 @@ const (
 	// set sdk.batch.delay above 0 to keep full batches.
 	CodeBatchDrainSemanticsPending = "sdk.batch.drain_semantics_pending"
 
+	// CodeSourceReaderNotStopped reports that Teardown could not stop the
+	// source's read-ahead goroutine: the connector's Read or ReadN did not
+	// return after its context was cancelled, within the bounded wait. The SDK
+	// then does not call the connector's Teardown, which would run beside the
+	// live Read. Fix: make Read and ReadN return when their context is done.
+	CodeSourceReaderNotStopped = "sdk.source.reader_not_stopped"
+
 	// CodeSchemaBeforeAfterUnmergeable reports a record whose Before and After
 	// payloads have shapes the SDK cannot describe with one payload schema (for
 	// example a field that is a fixed of one size in Before and another in
@@ -61,6 +68,7 @@ const (
 )
 
 var sdkCodes = []string{
+	CodeSourceReaderNotStopped,
 	CodeSchemaBeforeAfterUnmergeable,
 	CodeBatchUnboundedWait,
 	CodeBatchSizeDefaulted,
