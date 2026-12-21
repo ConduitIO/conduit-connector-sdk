@@ -457,14 +457,14 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 func (s *sourceWithSchemaExtraction) schemaForType(ctx context.Context, data, other any, subject string) (schema.Schema, error) {
 	srd, err := schema.KnownSerdeFactories[s.config.SchemaType()].SerdeForType(data)
 	if err != nil {
-		return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", err)
+		return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", neutralized(err))
 	}
 	schemaText := srd.String()
 
 	if other != nil {
 		osrd, err := schema.KnownSerdeFactories[s.config.SchemaType()].SerdeForType(other)
 		if err != nil {
-			return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", err)
+			return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", neutralized(err))
 		}
 		if schemaText, err = mergeSchemaTexts(schemaText, osrd.String()); err != nil {
 			return schema.Schema{}, err
@@ -743,7 +743,7 @@ func (s *sourceWithEncoding) encodeWithSchema(sch schema.Schema, data any) ([]by
 
 	encoded, err := srd.Marshal(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal data with schema: %w", err)
+		return nil, fmt.Errorf("failed to marshal data with schema: %w", neutralized(err))
 	}
 
 	return encoded, nil

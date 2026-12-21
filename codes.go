@@ -15,6 +15,7 @@
 package sdk
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -92,4 +93,50 @@ func CodeFromMessage(msg string) (string, bool) {
 		}
 	}
 	return best, bestIdx >= 0
+}
+
+// codeNeutralizer breaks the "sdk." prefix every SDK code starts with, so text
+// that came from a record or a schema (a collection name, a field named like a
+// code) can never form a code token in an error message.
+var codeNeutralizer = strings.NewReplacer("sdk.", "sdk_", "SDK.", "SDK_", "Sdk.", "Sdk_")
+
+// neutralizeCodes returns s with anything that could read as an SDK code
+// defused. Use it on every value from outside the SDK that goes into an error
+// message next to a code.
+func neutralizeCodes(s string) string { return codeNeutralizer.Replace(s) }
+
+// CodeFromError returns the SDK code carried by err, looking through the error
+// chain with [errors.As]. Unlike [CodeFromMessage] it does not read the message
+// text, so a value that is part of the message (a field name, a collection)
+// cannot supply, hide or replace a code. Prefer it wherever the error value is
+// still available.
+func CodeFromError(err error) (string, bool) {
+	var coded interface{ Code() string }
+	if !errors.As(err, &coded) {
+		return "", false
+	}
+	code := coded.Code()
+	for _, c := range batchCodes {
+		if c == code {
+			return code, true
+		}
+	}
+	return "", false
+}
+
+// neutralizedError is err with its message passed through [neutralizeCodes].
+// The chain is kept, so errors.Is and errors.As still see err.
+type neutralizedError struct{ err error }
+
+func (e neutralizedError) Error() string { return neutralizeCodes(e.err.Error()) }
+func (e neutralizedError) Unwrap() error { return e.err }
+
+// neutralized wraps err so its message cannot carry a code token. Use it on an
+// error from code that quotes the record (an encoder naming a field, a schema
+// library naming an invalid name) before it goes into an SDK error.
+func neutralized(err error) error {
+	if err == nil {
+		return nil
+	}
+	return neutralizedError{err}
 }

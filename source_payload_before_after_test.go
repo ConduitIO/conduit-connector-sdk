@@ -16,8 +16,11 @@ package sdk
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,7 +276,59 @@ func TestSourceSchemaChain_UnmergeableIsCoded(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	if code, ok := CodeFromMessage(err.Error()); !ok || code != CodeSchemaBeforeAfterUnmergeable {
-		t.Fatalf("want code %s in %q", CodeSchemaBeforeAfterUnmergeable, err)
+	if code, ok := CodeFromError(err); !ok || code != CodeSchemaBeforeAfterUnmergeable {
+		t.Fatalf("want code %s from the error chain of %q", CodeSchemaBeforeAfterUnmergeable, err)
+	}
+}
+
+// Field names come from the record and end up in error messages. A field
+// named like an SDK code must not supply a code, whichever way the error is
+// read.
+func TestSourceSchemaChain_FieldNameCannotSpoofCode(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, name := range []string{
+		CodeSchemaBeforeAfterUnmergeable,
+		CodeBatchUnboundedWait,
+		"x " + CodeBatchSizeDefaulted + " y",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for label, change := range map[string]opencdc.Change{
+				"names the field in the inference error": {
+					After: opencdc.StructuredData{name: int64(5)},
+				},
+				"names the field in the merge error": {
+					Before: opencdc.StructuredData{name: int64(5)},
+					After:  opencdc.StructuredData{name: now},
+				},
+			} {
+				rec := opencdc.Record{Metadata: opencdc.Metadata{opencdc.MetadataCollection: "spoof"}, Payload: change}
+				_, _, err := readThroughSchemaChain(t, rec)
+				if err == nil {
+					t.Fatalf("%s: want an error", label)
+				}
+				if code, ok := CodeFromMessage(err.Error()); ok && code != CodeSchemaBeforeAfterUnmergeable {
+					t.Fatalf("%s: a field name supplied code %q: %v", label, code, err)
+				}
+				if code, ok := CodeFromError(err); ok && code != CodeSchemaBeforeAfterUnmergeable {
+					t.Fatalf("%s: chain gave code %q: %v", label, code, err)
+				}
+				if got := strings.Count(err.Error(), "sdk."); got > 1 {
+					t.Fatalf("%s: message has %d code-like tokens: %v", label, got, err)
+				}
+				if strings.Contains(err.Error(), name) {
+					t.Fatalf("%s: the field name reaches the message as a code token: %v", label, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCodeFromError_IgnoresMessage(t *testing.T) {
+	if _, ok := CodeFromError(errors.New(CodeBatchUnboundedWait + ": a message that only says so")); ok {
+		t.Fatal("a plain error must carry no code")
+	}
+	wrapped := fmt.Errorf("outer: %w", &schemaMergeError{detail: "x"})
+	if code, ok := CodeFromError(wrapped); !ok || code != CodeSchemaBeforeAfterUnmergeable {
+		t.Fatalf("got %q %v", code, ok)
 	}
 }

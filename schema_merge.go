@@ -16,16 +16,30 @@ package sdk
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 
 	"github.com/iskorotkov/avro/v2"
 )
 
-// errSchemaUnmergeable is wrapped by every merge failure. The message carries
-// [CodeSchemaBeforeAfterUnmergeable].
-var errSchemaUnmergeable = errors.New(CodeSchemaBeforeAfterUnmergeable + ": payload schemas of before and after cannot be merged")
+// schemaMergeError is the error of every merge failure. Its code is read from
+// the error chain with [CodeFromError]; the message starts with the code for
+// people, and everything after it (field paths, schema text) comes from the
+// record and is stripped of anything that could read as an SDK code.
+type schemaMergeError struct {
+	detail string
+}
+
+// Code returns [CodeSchemaBeforeAfterUnmergeable].
+func (e *schemaMergeError) Code() string { return CodeSchemaBeforeAfterUnmergeable }
+
+func (e *schemaMergeError) Error() string {
+	return CodeSchemaBeforeAfterUnmergeable + ": payload schemas of before and after cannot be merged: " + neutralizeCodes(e.detail)
+}
+
+func newMergeError(path string, cause any) error {
+	return &schemaMergeError{detail: fmt.Sprintf("%s: %v", path, cause)}
+}
 
 // mergeAvroSchemas returns one schema that both a and b are valid instances of
 // (the schemas of a record's Before and After). It never narrows: a field
@@ -157,13 +171,13 @@ func mergeRecords(path string, x, y *avro.RecordSchema) (avro.Schema, error) {
 		}
 		f, err := avro.NewField(n, typ, opt...)
 		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w: %w", path, n, errSchemaUnmergeable, err)
+			return nil, newMergeError(path+"."+n, err)
 		}
 		fields = append(fields, f)
 	}
 	rs, err := avro.NewRecordSchema(x.Name(), x.Namespace(), fields)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w: %w", path, errSchemaUnmergeable, err)
+		return nil, newMergeError(path, err)
 	}
 	return rs, nil
 }
@@ -194,7 +208,7 @@ func newMergedUnion(path string, members []avro.Schema) (avro.Schema, error) {
 	})
 	u, err := avro.NewUnionSchema(flat)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w: %w", path, errSchemaUnmergeable, err)
+		return nil, newMergeError(path, err)
 	}
 	return u, nil
 }
@@ -215,7 +229,7 @@ func fieldsByName(r *avro.RecordSchema) map[string]*avro.Field {
 }
 
 func unmergeable(path string, a, b avro.Schema) error {
-	return fmt.Errorf("%s: %w: %s and %s have no common schema", path, errSchemaUnmergeable, a.String(), b.String())
+	return newMergeError(path, a.String()+" and "+b.String()+" have no common schema")
 }
 
 // mergeSchemaTexts merges the Avro schemas in a and b (JSON text) and returns
@@ -229,11 +243,11 @@ func mergeSchemaTexts(a, b string) (string, error) {
 	// each other's definitions (conduit-commons#308).
 	sa, err := avro.ParseWithCache(a, "", &avro.SchemaCache{})
 	if err != nil {
-		return "", fmt.Errorf("%w: parse the after schema: %w", errSchemaUnmergeable, err)
+		return "", newMergeError("payload", "parse the after schema: "+err.Error())
 	}
 	sb, err := avro.ParseWithCache(b, "", &avro.SchemaCache{})
 	if err != nil {
-		return "", fmt.Errorf("%w: parse the before schema: %w", errSchemaUnmergeable, err)
+		return "", newMergeError("payload", "parse the before schema: "+err.Error())
 	}
 	m, err := mergeAvroSchemas("payload", sa, sb)
 	if err != nil {
@@ -243,7 +257,7 @@ func mergeSchemaTexts(a, b string) (string, error) {
 	// optional fields need; MarshalJSON keeps them.
 	text, err := json.Marshal(m)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errSchemaUnmergeable, err)
+		return "", newMergeError("payload", err)
 	}
 	return string(text), nil
 }
