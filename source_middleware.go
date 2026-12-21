@@ -355,12 +355,11 @@ func (s *sourceWithSchemaExtraction) extractPayloadSchema(ctx context.Context, r
 	if _, ok := val.(opencdc.StructuredData); !ok {
 		// use before as a fallback
 		val = rec.Payload.Before
-	} else if _, ok := rec.Payload.Before.(opencdc.StructuredData); ok {
+	} else if _, ok := rec.Payload.Before.(opencdc.StructuredData); ok { // guard: payload-schema-covers-before tests=TestSourceSchemaChain_BeforeOnlyFieldIsKept
 		// Invariant 6: Before is encoded with this schema too (see
 		// sourceWithEncoding.encodePayload), so the schema must describe both
 		// images. Inferring it from After alone dropped fields that only
 		// Before has, and failed every record whose images differ in shape.
-		// guard: payload-schema-covers-before tests=TestSourceSchemaChain_BeforeOnlyFieldIsKept
 		other = rec.Payload.Before
 	}
 
@@ -426,7 +425,9 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 		// case, the key says so with one byte instead of repeating the shape,
 		// so a wide table's key stays under the key length limit.
 		// guard: payload-shape-key-covers-before tests=TestSourceSchemaChain_ShapeCacheKeysBefore
-		ok = appendOtherImageShape(kb, data, other, afterStart)
+		if !appendOtherImageShape(kb, data, other, afterStart) {
+			ok = false
+		}
 	}
 	if !ok {
 		// Not a shape we can key exactly (or one too big to keep), take the
