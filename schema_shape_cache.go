@@ -375,3 +375,82 @@ func (b *shapeKeyBuilder) appendMap(tag byte, m map[string]any, depth int) bool 
 	b.keys = b.keys[:start]
 	return ok
 }
+
+// sameScalarShape reports whether a and b are structured data with the same
+// field names whose values are scalars of the same dynamic types, which is
+// the common case for the two images of an update. It is a shortcut for
+// comparing their encoded shapes (appendShape) without building and sorting
+// the second one: true means the two encodings are equal. Any value it does
+// not recognise as a plain scalar, including a nested value, makes it return
+// false, and the caller compares the encodings instead.
+func sameScalarShape(a, b any) bool {
+	x, ok := a.(opencdc.StructuredData)
+	if !ok {
+		return false
+	}
+	y, ok := b.(opencdc.StructuredData)
+	if !ok || len(x) != len(y) {
+		return false
+	}
+	for k, xv := range x {
+		yv, ok := y[k]
+		if !ok || !sameScalarType(xv, yv) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameScalarType(a, b any) bool {
+	switch a.(type) {
+	case nil:
+		return b == nil
+	case bool:
+		_, ok := b.(bool)
+		return ok
+	case int:
+		_, ok := b.(int)
+		return ok
+	case int8:
+		_, ok := b.(int8)
+		return ok
+	case int16:
+		_, ok := b.(int16)
+		return ok
+	case int32:
+		_, ok := b.(int32)
+		return ok
+	case int64:
+		_, ok := b.(int64)
+		return ok
+	case uint8:
+		_, ok := b.(uint8)
+		return ok
+	case uint16:
+		_, ok := b.(uint16)
+		return ok
+	case uint32:
+		_, ok := b.(uint32)
+		return ok
+	case float32:
+		_, ok := b.(float32)
+		return ok
+	case float64:
+		_, ok := b.(float64)
+		return ok
+	case string:
+		_, ok := b.(string)
+		return ok
+	case []byte:
+		_, ok := b.([]byte)
+		return ok
+	case time.Time:
+		_, ok := b.(time.Time)
+		return ok
+	case time.Duration:
+		_, ok := b.(time.Duration)
+		return ok
+	default:
+		return false
+	}
+}

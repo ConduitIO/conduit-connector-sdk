@@ -15,6 +15,7 @@
 package sdk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/conduitio/conduit-commons/config"
 	"github.com/conduitio/conduit-commons/lang"
 	"github.com/conduitio/conduit-commons/opencdc"
+	cschema "github.com/conduitio/conduit-commons/schema"
 	"github.com/conduitio/conduit-connector-sdk/internal"
 	"github.com/conduitio/conduit-connector-sdk/schema"
 )
@@ -285,7 +287,7 @@ func (s *sourceWithSchemaExtraction) extractKeySchema(ctx context.Context, rec o
 	}
 
 	// No schema subject or version is attached, we need to extract the schema.
-	sch, err := s.extractSchema(ctx, schemaKindKey, rec.Key, *s.config.KeySubject, rec.Metadata)
+	sch, err := s.extractSchema(ctx, schemaKindKey, rec.Key, nil, *s.config.KeySubject, rec.Metadata)
 	if err != nil {
 		return schema.Schema{}, fmt.Errorf("failed to extract schema for key: %w", err)
 	}
@@ -349,14 +351,22 @@ func (s *sourceWithSchemaExtraction) extractPayloadSchema(ctx context.Context, r
 
 	// No schema subject or version is attached, we need to extract the schema.
 	val := rec.Payload.After
+	var other any
 	if _, ok := val.(opencdc.StructuredData); !ok {
 		// use before as a fallback
 		val = rec.Payload.Before
+	} else if _, ok := rec.Payload.Before.(opencdc.StructuredData); ok {
+		// Invariant 6: Before is encoded with this schema too (see
+		// sourceWithEncoding.encodePayload), so the schema must describe both
+		// images. Inferring it from After alone dropped fields that only
+		// Before has, and failed every record whose images differ in shape.
+		// guard: payload-schema-covers-before tests=TestSourceSchemaChain_BeforeOnlyFieldIsKept
+		other = rec.Payload.Before
 	}
 
-	sch, err := s.extractSchema(ctx, schemaKindPayload, val, *s.config.PayloadSubject, rec.Metadata)
+	sch, err := s.extractSchema(ctx, schemaKindPayload, val, other, *s.config.PayloadSubject, rec.Metadata)
 	if err != nil {
-		return schema.Schema{}, fmt.Errorf("failed to extract schema for payload: %w", err)
+		return schema.Schema{}, err // the caller adds the context
 	}
 
 	return sch, nil
@@ -374,7 +384,7 @@ const (
 // shape (same field names and value types, see shapeKeyBuilder) go to the same
 // subject with the same schema bytes, so after the first one the result is
 // served from the shape cache without inferring or registering anything.
-func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byte, data any, baseSubject string, md opencdc.Metadata) (schema.Schema, error) {
+func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byte, data, other any, baseSubject string, md opencdc.Metadata) (schema.Schema, error) {
 	// Same as md.GetCollection() == nil, an empty collection counts as none,
 	// without building an error for every record that has no collection.
 	collection := md[opencdc.MetadataCollection]
@@ -389,7 +399,7 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 
 	now := time.Now()
 	if s.shapes.skip(now) {
-		return s.schemaForType(ctx, data, subjectOf()) // shapes aren't repeating
+		return s.schemaForType(ctx, data, other, subjectOf()) // shapes aren't repeating
 	}
 
 	// Everything that influences what ends up registered must be in the key:
@@ -406,10 +416,22 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 	} else {
 		kb.buf = append(kb.buf, 0)
 	}
-	if !ok || !kb.appendString(baseSubject) || !kb.appendShape(data, 0) {
+	ok = ok && kb.appendString(baseSubject)
+	afterStart := len(kb.buf)
+	ok = ok && kb.appendShape(data, 0)
+	if ok {
+		// The second image is an input of inference too: without it two
+		// updates with the same After and different Before would share a
+		// schema. When both images have the same shape, which is the common
+		// case, the key says so with one byte instead of repeating the shape,
+		// so a wide table's key stays under the key length limit.
+		// guard: payload-shape-key-covers-before tests=TestSourceSchemaChain_ShapeCacheKeysBefore
+		ok = appendOtherImageShape(kb, data, other, afterStart)
+	}
+	if !ok {
 		// Not a shape we can key exactly (or one too big to keep), take the
 		// slow path.
-		return s.schemaForType(ctx, data, subjectOf())
+		return s.schemaForType(ctx, data, other, subjectOf())
 	}
 
 	if sch, ok := s.shapes.get(kb.buf, now); ok {
@@ -422,7 +444,7 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 			"skipping it for %s; schema extraction is expensive for records whose field names or value types vary from record to record", schemaShapeChurnWindow, schemaShapeChurnCooldown)
 	}
 
-	sch, err := s.schemaForType(ctx, data, subjectOf())
+	sch, err := s.schemaForType(ctx, data, other, subjectOf())
 	if err != nil {
 		return schema.Schema{}, err // errors are not cached
 	}
@@ -430,13 +452,35 @@ func (s *sourceWithSchemaExtraction) extractSchema(ctx context.Context, kind byt
 	return sch, nil
 }
 
-func (s *sourceWithSchemaExtraction) schemaForType(ctx context.Context, data any, subject string) (schema.Schema, error) {
+// schemaForType registers the schema of data under subject. When other is not
+// nil it is the record's other image, and the schema is the merge of both
+// images' schemas (see mergeAvroSchemas).
+func (s *sourceWithSchemaExtraction) schemaForType(ctx context.Context, data, other any, subject string) (schema.Schema, error) {
 	srd, err := schema.KnownSerdeFactories[s.config.SchemaType()].SerdeForType(data)
 	if err != nil {
-		return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", err)
+		return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", neutralized(err))
+	}
+	schemaText := srd.String()
+
+	if other != nil {
+		osrd, err := schema.KnownSerdeFactories[s.config.SchemaType()].SerdeForType(other)
+		if err != nil {
+			return schema.Schema{}, fmt.Errorf("failed to create schema for value: %w", neutralized(err))
+		}
+		if schemaText, err = mergeSchemaTexts(schemaText, osrd.String()); err != nil {
+			return schema.Schema{}, err
+		}
+		// Invariant 6: a merged schema that cannot encode one of the images
+		// (a list of strings next to a list of maps, say) would fail every
+		// record at encode time without a code. Encode both once, here, on
+		// the cache miss, and refuse with the code instead.
+		// guard: merged-schema-encodes-both tests=TestSourceSchemaChain_CompositePairs
+		if err := s.trialEncode(ctx, schemaText, data, other); err != nil {
+			return schema.Schema{}, err
+		}
 	}
 
-	sch, err := schema.Create(ctx, s.config.SchemaType(), subject, []byte(srd.String()))
+	sch, err := schema.Create(ctx, s.config.SchemaType(), subject, []byte(schemaText))
 	if err != nil {
 		return schema.Schema{}, fmt.Errorf("failed to create schema: %w", err)
 	}
@@ -708,8 +752,54 @@ func (s *sourceWithEncoding) encodeWithSchema(sch schema.Schema, data any) ([]by
 
 	encoded, err := srd.Marshal(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal data with schema: %w", err)
+		return nil, fmt.Errorf("failed to marshal data with schema: %w", neutralized(err))
 	}
 
 	return encoded, nil
+}
+
+// appendOtherImageShape appends to kb the shape of a record's other image (see
+// extractSchema). It writes 0 when there is none, 2 when the image has the
+// same shape as the first one, and otherwise 1 followed by its shape. It
+// returns false when the key would not fit, and the caller then takes the
+// uncached path.
+func appendOtherImageShape(kb *shapeKeyBuilder, data, other any, afterStart int) bool {
+	switch {
+	case other == nil:
+		kb.buf = append(kb.buf, 0)
+		return true
+	case sameScalarShape(data, other):
+		kb.buf = append(kb.buf, 2)
+		return true
+	}
+	ob := getShapeKeyBuilder()
+	defer putShapeKeyBuilder(ob)
+	if !ob.appendShape(other, 0) {
+		return false
+	}
+	switch {
+	case bytes.Equal(ob.buf, kb.buf[afterStart:]):
+		kb.buf = append(kb.buf, 2)
+	case len(ob.buf) < kb.remaining():
+		kb.buf = append(kb.buf, 1)
+		kb.buf = append(kb.buf, ob.buf...)
+	default:
+		return false
+	}
+	return true
+}
+
+// trialEncode encodes both images with the schema in text. A failure is
+// returned as the merge error, which carries the code.
+func (s *sourceWithSchemaExtraction) trialEncode(ctx context.Context, text string, images ...any) error {
+	srd, err := schema.KnownSerdeFactories[s.config.SchemaType()].Parse(ctx, cschema.ParseInput{Bytes: []byte(text)}, nil)
+	if err != nil {
+		return newMergeError("payload", "parse the merged schema: "+err.Error())
+	}
+	for _, img := range images {
+		if _, err := srd.Marshal(img); err != nil {
+			return newMergeError("payload", "the merged schema cannot encode an image: "+err.Error())
+		}
+	}
+	return nil
 }

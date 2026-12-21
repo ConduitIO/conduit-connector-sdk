@@ -15,6 +15,7 @@
 package sdk
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -49,9 +50,18 @@ const (
 	// will mean "return what is already queued" in a later SDK release. Fix:
 	// set sdk.batch.delay above 0 to keep full batches.
 	CodeBatchDrainSemanticsPending = "sdk.batch.drain_semantics_pending"
+
+	// CodeSchemaBeforeAfterUnmergeable reports a record whose Before and After
+	// payloads have shapes the SDK cannot describe with one payload schema (for
+	// example a field that is a fixed of one size in Before and another in
+	// After). The SDK stops the source instead of writing one image with the
+	// other's schema and losing fields. Fix: make both images use the same
+	// type for the field, or set sdk.schema.extract.payload.enabled to false.
+	CodeSchemaBeforeAfterUnmergeable = "sdk.schema.before_after_unmergeable"
 )
 
-var batchCodes = []string{
+var sdkCodes = []string{
+	CodeSchemaBeforeAfterUnmergeable,
 	CodeBatchUnboundedWait,
 	CodeBatchSizeDefaulted,
 	CodeBatchDrainSemanticsPending,
@@ -61,8 +71,8 @@ var batchCodes = []string{
 // identifier character and not followed by one, so "x"+code and code+".y" do
 // not match, while "...: code: message" and "code." at the end of a sentence do.
 var codeRegexps = func() map[string]*regexp.Regexp {
-	m := make(map[string]*regexp.Regexp, len(batchCodes))
-	for _, c := range batchCodes {
+	m := make(map[string]*regexp.Regexp, len(sdkCodes))
+	for _, c := range sdkCodes {
 		m[c] = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(c) + `(?:$|[^A-Za-z0-9_.-]|\.(?:$|[^A-Za-z0-9_]))`)
 	}
 	return m
@@ -76,11 +86,57 @@ func CodeFromMessage(msg string) (string, bool) {
 		return "", false
 	}
 	best, bestIdx := "", -1
-	for _, c := range batchCodes {
+	for _, c := range sdkCodes {
 		loc := codeRegexps[c].FindStringIndex(msg)
 		if loc != nil && (bestIdx < 0 || loc[0] < bestIdx) {
 			best, bestIdx = c, loc[0]
 		}
 	}
 	return best, bestIdx >= 0
+}
+
+// codeNeutralizer breaks the "sdk." prefix every SDK code starts with, so text
+// that came from a record or a schema (a collection name, a field named like a
+// code) can never form a code token in an error message.
+var codeNeutralizer = strings.NewReplacer("sdk.", "sdk_", "SDK.", "SDK_", "Sdk.", "Sdk_")
+
+// neutralizeCodes returns s with anything that could read as an SDK code
+// defused. Use it on every value from outside the SDK that goes into an error
+// message next to a code.
+func neutralizeCodes(s string) string { return codeNeutralizer.Replace(s) }
+
+// CodeFromError returns the SDK code carried by err, looking through the error
+// chain with [errors.As]. Unlike [CodeFromMessage] it does not read the message
+// text, so a value that is part of the message (a field name, a collection)
+// cannot supply, hide or replace a code. Prefer it wherever the error value is
+// still available.
+func CodeFromError(err error) (string, bool) {
+	var coded interface{ Code() string }
+	if !errors.As(err, &coded) {
+		return "", false
+	}
+	code := coded.Code()
+	for _, c := range sdkCodes {
+		if c == code {
+			return code, true
+		}
+	}
+	return "", false
+}
+
+// neutralizedError is err with its message passed through [neutralizeCodes].
+// The chain is kept, so errors.Is and errors.As still see err.
+type neutralizedError struct{ err error }
+
+func (e neutralizedError) Error() string { return neutralizeCodes(e.err.Error()) }
+func (e neutralizedError) Unwrap() error { return e.err }
+
+// neutralized wraps err so its message cannot carry a code token. Use it on an
+// error from code that quotes the record (an encoder naming a field, a schema
+// library naming an invalid name) before it goes into an SDK error.
+func neutralized(err error) error {
+	if err == nil {
+		return nil
+	}
+	return neutralizedError{err}
 }
