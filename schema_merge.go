@@ -241,11 +241,11 @@ func mergeSchemaTexts(a, b string) (string, error) {
 	// Each schema gets its own cache: the package-level Parse registers named
 	// types process-wide, and two pipelines with the same record name would see
 	// each other's definitions (conduit-commons#308).
-	sa, err := avro.ParseWithCache(a, "", &avro.SchemaCache{})
+	sa, err := avro.ParseWithCache(a, "", &avro.SchemaCache{}) //nolint:forbidigo // a fresh cache owned by this one schema, so no named type is shared (conduit-commons#308)
 	if err != nil {
 		return "", newMergeError("payload", "parse the after schema: "+err.Error())
 	}
-	sb, err := avro.ParseWithCache(b, "", &avro.SchemaCache{})
+	sb, err := avro.ParseWithCache(b, "", &avro.SchemaCache{}) //nolint:forbidigo // a fresh cache owned by this one schema, so no named type is shared (conduit-commons#308)
 	if err != nil {
 		return "", newMergeError("payload", "parse the before schema: "+err.Error())
 	}
