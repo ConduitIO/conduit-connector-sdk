@@ -88,16 +88,14 @@ func TestSourceSchemaChain_BeforeOnlyFieldIsKept(t *testing.T) {
 	}
 	got, sch, err := readThroughSchemaChain(t, rec)
 	if err != nil {
-		// A coded refusal is acceptable; a silent drop or an uncoded failure
-		// is not.
-		if code, ok := CodeFromError(err); !ok || code != CodeSchemaBeforeAfterUnmergeable {
-			t.Fatalf("before-only field: uncoded failure: %v", err)
-		}
-		return
+		t.Fatalf("before-only field: want delivery, got %v", err)
 	}
 	before := decodePayload(t, sch, got.Payload.Before)
-	if before["legacy"] != "old value" {
-		t.Fatalf("before image lost field %q without an error: decoded %#v", "legacy", before)
+	if want := (opencdc.StructuredData{"id": int64(1), "legacy": "old value"}); !reflect.DeepEqual(before, want) {
+		t.Fatalf("before image changed: got %#v, want %#v", before, want)
+	}
+	if after := decodePayload(t, sch, got.Payload.After); after["id"] != int64(1) {
+		t.Fatalf("after image changed: %#v", after)
 	}
 }
 
@@ -232,11 +230,13 @@ func TestSourceSchemaChain_ShapeCacheKeysBefore(t *testing.T) {
 		KeySubject:     lang.Ptr("key"),
 	})
 	src := &auditSeqSource{recs: []opencdc.Record{
+		{Metadata: opencdc.Metadata{opencdc.MetadataCollection: "cachenil"}, Payload: opencdc.Change{Before: opencdc.StructuredData{"id": int64(1), "v": nil}, After: opencdc.StructuredData{"id": int64(1), "v": nil}}},
+		{Metadata: opencdc.Metadata{opencdc.MetadataCollection: "cachenil"}, Payload: opencdc.Change{Before: opencdc.StructuredData{"id": int64(1), "v": int64(5)}, After: opencdc.StructuredData{"id": int64(1), "v": nil}}},
 		{Metadata: opencdc.Metadata{opencdc.MetadataCollection: "cache"}, Payload: opencdc.Change{Before: opencdc.StructuredData{"id": int64(1)}, After: opencdc.StructuredData{"id": int64(1)}}},
 		{Metadata: opencdc.Metadata{opencdc.MetadataCollection: "cache"}, Payload: opencdc.Change{Before: opencdc.StructuredData{"id": int64(1), "old": "x"}, After: opencdc.StructuredData{"id": int64(1)}}},
 	}}
 	wrapped := (&SourceWithEncoding{}).Wrap(extraction.Wrap(src))
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 4; i++ {
 		got, err := wrapped.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -247,7 +247,11 @@ func TestSourceSchemaChain_ShapeCacheKeysBefore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i == 1 && decodePayload(t, sch, got.Payload.Before)["old"] != "x" {
+		before := decodePayload(t, sch, got.Payload.Before)
+		if i == 1 && before["v"] != int64(5) {
+			t.Fatalf("nil/nil and 5/nil shared a schema: before.v = %#v, want 5", before["v"])
+		}
+		if i == 3 && before["old"] != "x" {
 			t.Fatal("second record reused the first record's schema: field old lost")
 		}
 	}
@@ -356,6 +360,14 @@ func TestSourceSchemaChain_CompositePairs(t *testing.T) {
 		{"map to nil", mp, nil, false},
 		{"nil to nested list of maps", nil, listOfMaps, false},
 		{"nil to nested record", nil, nested, false},
+		{"empty list to list of maps", []any{}, listOfMaps, false},
+		{"list of maps to empty list", listOfMaps, []any{}, false},
+		{"list of nil to list of maps", []any{nil}, listOfMaps, false},
+		{"list of maps to list of nil", listOfMaps, []any{nil}, false},
+		{"empty map to map of maps", map[string]any{}, map[string]any{"k": map[string]any{"a": "b"}}, false},
+		{"map of maps to empty map", map[string]any{"k": map[string]any{"a": "b"}}, map[string]any{}, false},
+		{"list of strings to list of maps", list, listOfMaps, true},
+		{"list of maps to list of strings", listOfMaps, list, true},
 		{"int64 to list", int64(1), list, true},
 		{"list to int64", list, int64(1), true},
 		{"list to map", list, mp, true},

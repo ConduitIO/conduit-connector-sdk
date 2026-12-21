@@ -34,7 +34,8 @@ type schemaMergeError struct {
 func (e *schemaMergeError) Code() string { return CodeSchemaBeforeAfterUnmergeable }
 
 func (e *schemaMergeError) Error() string {
-	return CodeSchemaBeforeAfterUnmergeable + ": payload schemas of before and after cannot be merged: " + neutralizeCodes(e.detail)
+	return CodeSchemaBeforeAfterUnmergeable + ": payload schemas of before and after cannot be merged: " + neutralizeCodes(e.detail) +
+		"; attach a payload schema or set sdk.schema.extract.payload.enabled: false"
 }
 
 func newMergeError(path string, cause any) error {
@@ -102,7 +103,7 @@ func mergeSameKind(path string, a, b avro.Schema) (avro.Schema, error) {
 		if !ok {
 			return nil, unmergeable(path, a, b)
 		}
-		items, err := mergeAvroSchemas(path+".item", x.Items(), y.Items())
+		items, err := mergeAvroSchemas(path+".item", dropNilPlaceholder(x.Items(), y.Items()), dropNilPlaceholder(y.Items(), x.Items()))
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +113,7 @@ func mergeSameKind(path string, a, b avro.Schema) (avro.Schema, error) {
 		if !ok {
 			return nil, unmergeable(path, a, b)
 		}
-		vals, err := mergeAvroSchemas(path+".value", x.Values(), y.Values())
+		vals, err := mergeAvroSchemas(path+".value", dropNilPlaceholder(x.Values(), y.Values()), dropNilPlaceholder(y.Values(), x.Values()))
 		if err != nil {
 			return nil, err
 		}
@@ -281,8 +282,9 @@ func mergeSchemaTexts(a, b string) (string, error) {
 }
 
 // dropNilPlaceholder returns t, except that when t is the schema a nil value
-// gets (a nil carries no type, so inference calls it ["null","string"]) and
-// other holds an array, map or record, it returns plain null: the nil says the
+// gets (a nil carries no type, so inference calls it ["null","string"]; the
+// same is the item type of an empty list or the value type of an empty map)
+// and other holds an array, map or record, it returns plain null: the nil says the
 // field is optional, the other image says what it holds. Without this a nil
 // next to a list would merge to ["null","string",array], which cannot be
 // encoded.

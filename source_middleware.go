@@ -26,6 +26,7 @@ import (
 	"github.com/conduitio/conduit-commons/config"
 	"github.com/conduitio/conduit-commons/lang"
 	"github.com/conduitio/conduit-commons/opencdc"
+	cschema "github.com/conduitio/conduit-commons/schema"
 	"github.com/conduitio/conduit-connector-sdk/internal"
 	"github.com/conduitio/conduit-connector-sdk/schema"
 )
@@ -469,6 +470,14 @@ func (s *sourceWithSchemaExtraction) schemaForType(ctx context.Context, data, ot
 		if schemaText, err = mergeSchemaTexts(schemaText, osrd.String()); err != nil {
 			return schema.Schema{}, err
 		}
+		// Invariant 6: a merged schema that cannot encode one of the images
+		// (a list of strings next to a list of maps, say) would fail every
+		// record at encode time without a code. Encode both once, here, on
+		// the cache miss, and refuse with the code instead.
+		// guard: merged-schema-encodes-both tests=TestSourceSchemaChain_CompositePairs
+		if err := s.trialEncode(ctx, schemaText, data, other); err != nil {
+			return schema.Schema{}, err
+		}
 	}
 
 	sch, err := schema.Create(ctx, s.config.SchemaType(), subject, []byte(schemaText))
@@ -778,4 +787,19 @@ func appendOtherImageShape(kb *shapeKeyBuilder, data, other any, afterStart int)
 		return false
 	}
 	return true
+}
+
+// trialEncode encodes both images with the schema in text. A failure is
+// returned as the merge error, which carries the code.
+func (s *sourceWithSchemaExtraction) trialEncode(ctx context.Context, text string, images ...any) error {
+	srd, err := schema.KnownSerdeFactories[s.config.SchemaType()].Parse(ctx, cschema.ParseInput{Bytes: []byte(text)}, nil)
+	if err != nil {
+		return newMergeError("payload", "parse the merged schema: "+err.Error())
+	}
+	for _, img := range images {
+		if _, err := srd.Marshal(img); err != nil {
+			return newMergeError("payload", "the merged schema cannot encode an image: "+err.Error())
+		}
+	}
+	return nil
 }
