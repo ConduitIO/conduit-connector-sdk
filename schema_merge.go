@@ -224,11 +224,14 @@ func mergeSchemaTexts(a, b string) (string, error) {
 	if a == b {
 		return a, nil
 	}
-	sa, err := avro.Parse(a)
+	// Each schema gets its own cache: the package-level Parse registers named
+	// types process-wide, and two pipelines with the same record name would see
+	// each other's definitions (conduit-commons#308).
+	sa, err := avro.ParseWithCache(a, "", &avro.SchemaCache{})
 	if err != nil {
 		return "", fmt.Errorf("%w: parse the after schema: %w", errSchemaUnmergeable, err)
 	}
-	sb, err := avro.Parse(b)
+	sb, err := avro.ParseWithCache(b, "", &avro.SchemaCache{})
 	if err != nil {
 		return "", fmt.Errorf("%w: parse the before schema: %w", errSchemaUnmergeable, err)
 	}
