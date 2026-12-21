@@ -278,8 +278,8 @@ type sourceWithBatch struct {
 	// stopOnce closes stop exactly once, from Teardown.
 	stopOnce sync.Once
 
-	// readers counts the read-ahead goroutines (runReadN, runRead). Teardown
-	// waits on it before the connector's Teardown runs.
+	// readers counts an in-flight Open and the read-ahead goroutines (runReadN,
+	// runRead). Teardown waits on it before the connector's Teardown runs.
 	readers sync.WaitGroup
 	// readersMu guards stopped and orders readers.Add against Teardown: a
 	// goroutine is only added while stopped is false, so Teardown's Wait never
@@ -291,8 +291,9 @@ type sourceWithBatch struct {
 	// connector. Teardown calls it, so a Read that honours its context returns
 	// even when the caller's Open context is never cancelled.
 	cancelRead context.CancelFunc
-	// readerExitTimeout bounds how long Teardown waits for the read-ahead
-	// goroutines. Zero means [defaultReaderExitTimeout].
+	// readerExitTimeout bounds how long Teardown waits for an in-flight Open
+	// and the read-ahead goroutines. Set before Open (tests only); never
+	// changed afterwards. Zero means [defaultReaderExitTimeout].
 	readerExitTimeout time.Duration
 
 	collectFn func(context.Context, int) ([]opencdc.Record, error)
@@ -323,12 +324,23 @@ type readResponse struct {
 }
 
 func (s *sourceWithBatch) Open(ctx context.Context, pos opencdc.Position) error {
-	// Fail closed: a source that was torn down must not be reopened, because
-	// no read-ahead goroutine would be started for it.
+	// Register this Open and derive its context under one lock, so a Teardown
+	// either happens before (Open fails closed, no connector call) or sees the
+	// Open in flight, cancels its context and waits for it before the
+	// connector's Teardown. The same context feeds the read-ahead goroutines.
+	s.readersMu.Lock()
 	// guard: no-open-after-teardown tests=TestSourceWithBatch_Teardown_BeforeOpen
-	if s.isStopping() {
+	if s.stopped {
+		s.readersMu.Unlock()
 		return errors.New("source was torn down before Open")
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.cancelRead = cancel
+	s.readers.Add(1)
+	s.readersMu.Unlock()
+	defer s.readers.Done()
+
+	// guard: teardown-waits-for-open tests=TestSourceWithBatch_Teardown_WaitsForInFlightOpen
 	err := s.Source.Open(ctx, pos)
 	if err != nil {
 		return err
@@ -352,12 +364,7 @@ func (s *sourceWithBatch) Open(ctx context.Context, pos opencdc.Position) error 
 
 	if s.mode != batchModePassthrough {
 		s.collectFn = s.collect
-		// The goroutines get a context Teardown can cancel. Derived from the
-		// Open context, so values and the caller's cancellation still apply.
-		readCtx, cancel := context.WithCancel(ctx)
-		s.cancelRead = cancel
-		if !s.startReader(func() { s.runReadN(readCtx) }) {
-			cancel()
+		if !s.startReader(func() { s.runReadN(ctx) }) {
 			return errors.New("source was torn down during Open")
 		}
 	} else {
@@ -422,10 +429,11 @@ func (s *sourceWithBatch) Teardown(ctx context.Context) error {
 			close(s.stop)
 		}
 	})
+	cancel := s.cancelRead // written by Open under readersMu
 	s.readersMu.Unlock()
 	// guard: teardown-cancels-reader-context tests=TestSourceWithBatch_Teardown_WaitsForInFlightRead
-	if s.cancelRead != nil {
-		s.cancelRead()
+	if cancel != nil {
+		cancel()
 	}
 
 	// guard: teardown-waits-for-reader tests=TestSourceWithBatch_Teardown_WaitsForInFlightRead
@@ -476,7 +484,7 @@ type readerNotStoppedError struct{ cause error }
 func (e *readerNotStoppedError) Code() string  { return CodeSourceReaderNotStopped }
 func (e *readerNotStoppedError) Unwrap() error { return e.cause }
 func (e *readerNotStoppedError) Error() string {
-	return fmt.Sprintf("%s: the connector's Read or ReadN did not return after its context was cancelled (%v), so Teardown was not called on the connector; make Read/ReadN return when the context is done",
+	return fmt.Sprintf("%s: the connector's Open, Read or ReadN did not return after its context was cancelled (%v), so Teardown was not called on the connector; make Open, Read and ReadN return when the context is done",
 		CodeSourceReaderNotStopped, e.cause)
 }
 

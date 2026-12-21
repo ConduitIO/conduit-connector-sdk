@@ -16,6 +16,7 @@ package sdk
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,19 +39,36 @@ type lifecycleSource struct {
 	teardownSeen  atomic.Bool
 	readInFlightA chan struct{} // closed when the first read is in flight
 	once          atomic.Bool
+
+	openFn        func(ctx context.Context) error // optional; runs inside Open
+	inOpen        atomic.Int32
+	openInFlightA chan struct{}
+	openOnce      atomic.Bool
+	tdDuringOpen  atomic.Int32 // connector Teardowns that overlapped Open
 }
 
 func newLifecycleSource() *lifecycleSource {
-	return &lifecycleSource{readInFlightA: make(chan struct{})}
+	return &lifecycleSource{readInFlightA: make(chan struct{}), openInFlightA: make(chan struct{})}
 }
 
-func (l *lifecycleSource) Open(context.Context, opencdc.Position) error {
+func (l *lifecycleSource) Open(ctx context.Context, _ opencdc.Position) error {
 	l.opened.Add(1)
+	l.inOpen.Add(1)
+	defer l.inOpen.Add(-1)
+	if l.openOnce.CompareAndSwap(false, true) {
+		close(l.openInFlightA)
+	}
+	if l.openFn != nil {
+		return l.openFn(ctx)
+	}
 	return nil
 }
 
 func (l *lifecycleSource) Teardown(context.Context) error {
 	l.teardownSeen.Store(true)
+	if l.inOpen.Load() > 0 {
+		l.tdDuringOpen.Add(1) // Teardown beside a live Open
+	}
 	if l.inRead.Load() > 0 {
 		l.readDuringTD.Add(1) // Teardown beside a live Read
 	}
@@ -226,4 +244,79 @@ func TestSourceWithBatch_Teardown_BoundedWaitReturnsCode(t *testing.T) {
 	withDeadline(t, "retried Teardown", func() { is.NoErr(mw.Teardown(context.Background())) })
 	is.Equal(src.tornDown.Load(), int32(1))
 	is.Equal(src.readDuringTD.Load(), int32(0))
+}
+
+// A Teardown that arrives while the connector's Open is running must cancel the
+// Open context and wait for Open to return before the connector's Teardown.
+func TestSourceWithBatch_Teardown_WaitsForInFlightOpen(t *testing.T) {
+	is := is.New(t)
+	src := newLifecycleSource()
+	src.openFn = func(ctx context.Context) error {
+		<-ctx.Done() // honours its context, but takes a moment to return
+		time.Sleep(100 * time.Millisecond)
+		return ctx.Err()
+	}
+	mw := (&SourceWithBatch{resolved: &batchSettings{size: 2, mode: batchModeAdaptive}}).Wrap(src).(*sourceWithBatch)
+
+	openErr := make(chan error, 1)
+	go func() { openErr <- mw.Open(context.Background(), nil) }() // never cancelled by the caller
+	awaitClosed(t, src.openInFlightA, "Open in flight")
+
+	withDeadline(t, "Teardown", func() { is.NoErr(mw.Teardown(context.Background())) })
+
+	is.True(<-openErr != nil)
+	is.Equal(src.tdDuringOpen.Load(), int32(0)) // Teardown never overlapped Open
+	is.Equal(src.tornDown.Load(), int32(1))     // the connector is still torn down
+	is.Equal(src.reads.Load(), int32(0))
+}
+
+// An Open that ignores its context: Teardown is bounded, returns the code and
+// does not call the connector's Teardown beside the live Open.
+func TestSourceWithBatch_Teardown_BoundedWaitForStuckOpen(t *testing.T) {
+	is := is.New(t)
+	src := newLifecycleSource()
+	release := make(chan struct{})
+	src.openFn = func(context.Context) error { <-release; return nil } // ignores ctx
+	mw := (&SourceWithBatch{resolved: &batchSettings{size: 2, mode: batchModeAdaptive}}).Wrap(src).(*sourceWithBatch)
+	mw.readerExitTimeout = 50 * time.Millisecond
+
+	openErr := make(chan error, 1)
+	go func() { openErr <- mw.Open(context.Background(), nil) }()
+	awaitClosed(t, src.openInFlightA, "Open in flight")
+
+	var err error
+	withDeadline(t, "bounded Teardown", func() { err = mw.Teardown(context.Background()) })
+	code, ok := CodeFromError(err)
+	is.True(ok)
+	is.Equal(code, CodeSourceReaderNotStopped)
+	is.Equal(src.tornDown.Load(), int32(0))
+
+	close(release)
+	is.True(<-openErr != nil) // Teardown began, so the Open reports it instead of starting a reader
+	withDeadline(t, "retried Teardown", func() { is.NoErr(mw.Teardown(context.Background())) })
+	is.Equal(src.tdDuringOpen.Load(), int32(0))
+	is.Equal(src.tornDown.Load(), int32(1))
+	is.Equal(src.reads.Load(), int32(0))
+}
+
+// Open and Teardown from different goroutines share cancelRead and the stop
+// state. Run under -race: unsynchronised access is reported.
+func TestSourceWithBatch_OpenTeardownConcurrent(t *testing.T) {
+	for range 200 {
+		src := newLifecycleSource()
+		src.wire(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+		mw := (&SourceWithBatch{resolved: &batchSettings{size: 2, mode: batchModeAdaptive}}).Wrap(src).(*sourceWithBatch)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _ = mw.Open(context.Background(), nil) }()
+		go func() { defer wg.Done(); _ = mw.Teardown(context.Background()) }()
+		withDeadline(t, "Open/Teardown", wg.Wait)
+		// A second Teardown settles whichever order won, and the connector is
+		// never torn down beside Open or a read.
+		withDeadline(t, "Teardown", func() { _ = mw.Teardown(context.Background()) })
+		if src.tdDuringOpen.Load() != 0 || src.readDuringTD.Load() != 0 {
+			t.Fatalf("overlap: teardown during open=%d, read during teardown=%d", src.tdDuringOpen.Load(), src.readDuringTD.Load())
+		}
+	}
 }
