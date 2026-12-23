@@ -40,7 +40,6 @@ func SortFields(s *Schema) {
 	}
 }
 
-//nolint:gocognit // reflection requires a huge switch, it's fine
 func reflectInternal(v reflect.Value, t reflect.Type) *Schema {
 	if t == nil {
 		return nil // untyped nil
