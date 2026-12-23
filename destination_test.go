@@ -1021,8 +1021,8 @@ func TestDestinationPluginAdapter_Teardown_WaitsForWrite(t *testing.T) {
 			}()
 
 			select {
-			case <-tdDone:
-				t.Fatal("Teardown returned while Write was still running")
+			case err := <-tdDone:
+				t.Fatalf("Teardown returned (err: %v) while Write was still running", err)
 			case <-time.After(300 * time.Millisecond):
 			}
 

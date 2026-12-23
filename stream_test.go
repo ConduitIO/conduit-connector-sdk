@@ -42,7 +42,7 @@ func (s *InMemoryDestinationRunStream) Server() pconnector.DestinationRunStreamS
 }
 
 func (s *InMemoryDestinationRunStream) Close(reason error) bool {
-	return ((*inMemoryStream[pconnector.DestinationRunRequest, pconnector.DestinationRunResponse])(s)).Close(reason)
+	return (*inMemoryStream[pconnector.DestinationRunRequest, pconnector.DestinationRunResponse])(s).Close(reason)
 }
 
 type InMemorySourceRunStream inMemoryStream[pconnector.SourceRunRequest, pconnector.SourceRunResponse]
@@ -65,7 +65,7 @@ func (s *InMemorySourceRunStream) Server() pconnector.SourceRunStreamServer {
 }
 
 func (s *InMemorySourceRunStream) Close(reason error) bool {
-	return ((*inMemoryStream[pconnector.SourceRunRequest, pconnector.SourceRunResponse])(s)).Close(reason)
+	return (*inMemoryStream[pconnector.SourceRunRequest, pconnector.SourceRunResponse])(s).Close(reason)
 }
 
 type inMemoryStream[REQ any, RES any] struct {

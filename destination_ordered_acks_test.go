@@ -155,7 +155,7 @@ func TestDestinationPluginAdapter_Run_AcksInReceiveOrder(t *testing.T) {
 			is.Equal(acks.positions(), want) // receive order, exactly one per record
 
 			stream.Close(nil)
-			<-runDone
+			_ = <-runDone // wait for Run to return; its result is not what this test checks
 		})
 	}
 }
@@ -211,7 +211,7 @@ func TestDestinationPluginAdapter_Run_TeardownWithoutStop_AcksArePrefix(t *testi
 	is.Equal(acks.positions(), all[:10]) // an in-order prefix, nothing after Teardown
 
 	stream.Close(nil)
-	<-runDone
+	_ = <-runDone // wait for Run to return; its result is not what this test checks
 }
 
 func TestDestinationPluginAdapter_Run_InvalidWriteCountIsNacked(t *testing.T) {
